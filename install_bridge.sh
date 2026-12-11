@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Install gimp_mcp_bridge.py as a GIMP 3 plug-in. Restart GIMP afterwards,
+# then start the bridge from Tools > MCP > Start MCP Socket Server.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gimp_mcp_bridge.py"
+CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+# Pick the newest GIMP config dir that exists, else default to 3.2.
+GIMP_DIR=""
+for d in "$CONFIG_BASE"/GIMP/*/; do
+    [ -d "$d" ] && GIMP_DIR="$d"
+done
+[ -n "$GIMP_DIR" ] || GIMP_DIR="$CONFIG_BASE/GIMP/3.2/"
+
+DEST="${GIMP_DIR}plug-ins/gimp_mcp_bridge"
+mkdir -p "$DEST"
+cp "$SRC" "$DEST/gimp_mcp_bridge.py"
+chmod +x "$DEST/gimp_mcp_bridge.py"
+
+echo "Installed bridge to: $DEST/gimp_mcp_bridge.py"
+echo "Restart GIMP, then use Tools > MCP > Start MCP Socket Server."
+
+# GIMP launches the plug-in with #!/usr/bin/env python3; that interpreter
+# must be able to import gi (PyGObject), or every Python plug-in fails.
+if ! python3 -c "import gi" 2>/dev/null; then
+    echo "WARNING: $(command -v python3) cannot import gi (PyGObject)." >&2
+    echo '         Launch GIMP with the system python3 first in PATH (e.g. env -u VIRTUAL_ENV PATH=/usr/bin:$PATH gimp),' >&2
+    echo "         or install pygobject for the python3 that GIMP will use." >&2
+fi
