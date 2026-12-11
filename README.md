@@ -98,6 +98,11 @@ senders work; execution itself runs on GIMP's main thread.
   `/tmp/gimp_mcp_bridge.log`; `run_gimp_python` tracebacks come back in
   the tool response.
 
+## Examples
+
+See [`examples/`](examples/README.md) — prompts and their GIMP-painted
+outputs (dog, home with garden, sunset lake).
+
 ## Tests
 
 ```bash
