@@ -1,16 +1,47 @@
-# GIMP MCP server + bridge
+# GIMP MCP — create images with GIMP, from a prompt
 
-Lets an MCP client (LLM) drive a running **GIMP 3.x** session: create
-canvases, draw shapes/text, stack imported/generated layers, transform,
-export, and visually inspect the result.
+**An MCP server that turns your AI assistant into a GIMP artist.**
+Describe the image you want in plain language and the assistant creates
+it natively inside a real **GIMP 3.x** session — drawing layered shapes,
+brush strokes, and text, visually inspecting its own work, fixing it,
+and exporting the finished piece as PNG/JPG/XCF. No manual GIMP
+clicking, no screenshots: the artwork is built from editable layers in
+GIMP itself.
 
 ```
-MCP client ──stdio── gimp_mcp_server.py ──TCP localhost:9877── gimp_mcp_bridge.py (GIMP plug-in) ── GIMP 3
+You ──prompt──▶ MCP client (e.g. OpenCode) ──stdio──▶ gimp_mcp_server.py
+                                                          │ TCP localhost:9877
+                                                          ▼
+                                        gimp_mcp_bridge.py (GIMP plug-in) ──▶ GIMP 3 canvas
 ```
 
-## Setup
+## What you can create
 
-1. **Install the bridge plug-in** (once):
+- **Illustrations from a description** — animals, scenes, posters,
+  banners: layered ovals/rectangles/brush strokes/text composed into a
+  finished picture (see [examples](examples/README.md)).
+- **Composites** — import a generated or existing photo as a layer, put
+  it on a designed background, add frames, borders, and captions.
+- **Edits to existing images** — open a file, add elements or text,
+  resize/crop/rotate, adjust layer opacity/visibility, export variants
+  (`image.png`, `image.jpg` for sharing, `image.xcf` to keep editing).
+- **Iterative artwork** — the assistant can render a preview of its own
+  canvas (`inspect_canvas`), spot mistakes, and adjust layers before
+  exporting, just like a human working at the canvas.
+
+### Honest style note
+
+Artwork is painted procedurally in GIMP, so it comes out as clean,
+layered **illustration** by default. For a photo-realistic result,
+generate or supply a photo first, then composite/grade it in GIMP with
+`import_image_as_layer` + filters via `run_gimp_python` — the tools
+support both workflows.
+
+## How to use it
+
+### Setup (once)
+
+1. **Install the bridge plug-in:**
 
    ```bash
    ./install_bridge.sh   # copies gimp_mcp_bridge.py to ~/.config/GIMP/<ver>/plug-ins/gimp_mcp_bridge/
@@ -18,40 +49,61 @@ MCP client ──stdio── gimp_mcp_server.py ──TCP localhost:9877── g
 
    Restart GIMP after installing.
 
-2. **Start the bridge** — or don't: with `GIMP_MCP_AUTOSTART=1` (default),
-   the first tool call that finds no bridge listening launches GIMP with
-   the plug-in started, waits for it to listen on `127.0.0.1:9877`, and
-   retries the call. GIMP uses `$DISPLAY` when set (so you can watch it
-   work), otherwise the server starts a private Xvfb. Autostarted
-   processes are recorded in `/tmp/gimp_mcp_autostart.json`; GIMP's log
-   goes to `/tmp/gimp_mcp_gimp.log`, the bridge's to
-   `/tmp/gimp_mcp_bridge.log`. To start manually instead, use
-   **Tools > MCP > Start MCP Socket Server** in GIMP.
+2. **Connect your MCP client:** point it at `mcp_client_config` (edit
+   the absolute path in `args` if you moved this directory). It runs via
+   `uv run --with mcp` — no venv needed. In OpenCode, `opencode mcp add`
+   or `/mcps` manages the same entry.
 
-3. **Start the MCP server**: point your MCP client at `mcp_client_config`
-   (edit the absolute path in `args` if you moved this directory). It runs
-   via `uv run --with mcp`, no venv needed.
+3. **That's it** — no need to pre-start GIMP. With autostart on
+   (default), the first tool call launches GIMP with the bridge plug-in
+   started, waits for it to listen, and retries your request (using
+   `$DISPLAY` if set, otherwise a private Xvfb). Prefer manual control?
+   Start GIMP yourself and use **Tools > MCP > Start MCP Socket Server**.
 
-Changing the port: set `GIMP_MCP_PORT` in **both** places (bridge inherits
-the environment of the GIMP process; the server reads it from the MCP
-client `env` block). `GIMP_MCP_HOST` and `GIMP_MCP_TIMEOUT` (seconds,
-default 120) are server-side only. Autostart knobs (server-side):
-`GIMP_MCP_AUTOSTART=0` disables launching GIMP, `GIMP_MCP_AUTOSTART_TIMEOUT`
-(seconds, default 60) bounds the wait, `GIMP_MCP_GIMP_BIN` overrides the
-`gimp` executable. Note autostart launches the *installed* plug-in, so
-step 1 is still required once.
+### Creating an image (the normal flow)
+
+Just ask your assistant, in the MCP client connected to this server:
+
+| Prompt you might type | What happens |
+|---|---|
+| “create an image of a dog using gimp” | New canvas → layered dog drawing → preview check → export. See [examples/dog](examples/dog/prompt.md). |
+| “build a home with garden in gimp as realistic” | Perspective house scene with gradient sky, textures, fence, flower beds. See [examples/home-garden](examples/home-garden/prompt.md). |
+| “make a sunset over a mountain lake, 1600×1000, save it to Pictures” | Gradient sky/lake, mountain silhouettes, reflection. See [examples/sunset-lake](examples/sunset-lake/prompt.md). |
+| “open ~/photo.jpg, add a ‘Road trip!’ caption at the bottom, export a JPG” | Opens the photo, adds a text layer, exports a copy — original untouched. |
+| “put this generated image on a blue poster background with a white border and my name on it” | Canvas + `import_image_as_layer` + frame/caption layers + export. |
+
+Behind the scenes each request runs the same loop:
+
+1. **(Autostart)** GIMP + bridge launched if not already running.
+2. **Canvas & layers** — `create_canvas` / `open_image`, then shapes,
+   brush strokes, text, and imported photos stacked as layers.
+3. **Inspect** — `inspect_canvas` returns a PNG preview the assistant
+   can actually see, so it can correct proportions/colors/placement.
+4. **Export** — `save_image` writes `.png`/`.jpg` (flattened copy — your
+   live image stays layered) or `.xcf` for later editing.
+
+### Tips for better results
+
+- **Mention size and text**: “1600×1000 poster that says **Good Boy!**”
+  beats “make a dog picture” — text content, placement intent, and canvas
+  size all steer the drawing.
+- **Ask for intermediate previews**: “draw it, show me, then fix the
+  ears” works well because every step is a revisable layer.
+- **Ask for the `.xcf` too** if you want to keep tweaking it yourself —
+  PNG/JPG exports flatten a copy, the live document stays editable.
+- **Bring your own photo** for realism: generate/supply an image file,
+  ask the assistant to import and compose it in GIMP.
 
 ## Tools
 
 | Tool | Purpose |
 |---|---|
-| `gimp_ping` | Bridge reachability + version + open-image count |
-| `run_gimp_python` | Arbitrary GIMP Python in-session; namespace includes `Gimp, GimpUi, Gegl, Gio, GLib, math, json, get_image(), get_layer(), image_info(), layer_info()`; assign to `result` |
+| `gimp_ping` | Bridge reachability + version + open-image count (also triggers autostart) |
 | `create_canvas` / `create_canvas_and_draw_shapes` | New filled RGB canvas (`create_canvas_and_draw_shapes` is the legacy name) |
 | `open_image` | Open a file as a new displayed image |
 | `import_image_as_layer` | Add a file (e.g. AI-generated PNG) as a layer, with offset/opacity |
 | `list_images` | Open images + every layer's id/size/offset/opacity/mode |
-| `inspect_canvas` | PNG preview of a canvas back to the LLM (downscaled copy; user image untouched) |
+| `inspect_canvas` | PNG preview of a canvas back to the LLM (downscaled copy; live image untouched) |
 | `add_layer`, `add_text_layer` | Blank/filled layers; text layers (font/color/size) |
 | `draw_line`, `draw_rectangle_outline` | Brush strokes on a given or new `Drawing` layer |
 | `fill_rectangle`, `fill_ellipse` | Solid shapes, each its own layer |
@@ -59,38 +111,54 @@ step 1 is still required once.
 | `resize_image`, `crop_image`, `rotate_image` | Whole-image transforms (rotate: 90/180/270°) |
 | `save_image` | Export `.png`/`.jpg` (from a flattened copy) or save `.xcf` |
 | `close_image` | Close an image, discarding changes |
+| `run_gimp_python` | Escape hatch: arbitrary GIMP 3 Python in-session (gradients, filters, custom painting) with helpers `get_image()`, `get_layer()`, `image_info()`, `layer_info()`, `show_image()`, `close_image()`; assign to `result` |
 
 IDs: most tools take optional `image_id`/`layer_id` (default: first open
 image / its top layer) and return the ids they created, so calls can be
 chained. Validation errors (bad color/size/path) raise immediately;
 bridge/connection failures return `{"status": "error", "error": ...}`.
 
-## Protocol
+## Configuration
 
-One request per TCP connection: 4-byte big-endian length prefix + UTF-8
-JSON (max 64 MiB). Requests: `ping`, `exec_python {code}`,
-`list_images {image_id?}`, `export_preview {image_id?, max_dimension?}`,
-`export_image {path, image_id?, flatten}`. The bridge buffers partial
-reads per client on GLib's main loop, so payloads over 64 KiB and slow
-senders work; execution itself runs on GIMP's main thread.
+Server-side environment variables (set in your MCP client's `env` block):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GIMP_MCP_HOST` | `127.0.0.1` | Bridge host (localhost only by design) |
+| `GIMP_MCP_PORT` | `9877` | Bridge port — must match the bridge's environment |
+| `GIMP_MCP_TIMEOUT` | `120` | Seconds to wait for a bridge reply |
+| `GIMP_MCP_AUTOSTART` | `1` | Launch GIMP on first tool call if no bridge is listening |
+| `GIMP_MCP_AUTOSTART_TIMEOUT` | `60` | Seconds to wait for autostarted GIMP to listen |
+| `GIMP_MCP_GIMP_BIN` | `gimp` | GIMP executable used by autostart |
+
+Autostart details: GIMP uses `$DISPLAY` when set (you can watch it work),
+otherwise the server starts a private Xvfb. Autostarted processes are
+recorded in `/tmp/gimp_mcp_autostart.json`; logs go to
+`/tmp/gimp_mcp_gimp.log` (GIMP) and `/tmp/gimp_mcp_bridge.log` (bridge).
+Autostart launches the *installed* plug-in, so setup step 1 is still
+required once. Changing the port means setting `GIMP_MCP_PORT` in **both**
+the bridge's environment and the server's.
 
 ## Troubleshooting
 
+- **`Cannot connect to GIMP bridge`** — autostart is disabled
+  (`GIMP_MCP_AUTOSTART=0`) and GIMP/the bridge isn't running, ports differ
+  between bridge and server, or autostart failed (check
+  `/tmp/gimp_mcp_gimp.log`; is the plug-in installed?).
 - **Python plug-ins fail with `ModuleNotFoundError: gi`** — GIMP launches
   plug-ins with `#!/usr/bin/env python3`; if a venv/another python lacking
-  PyGObject is first in `PATH`, every Python plug-in (including this one)
-  fails to load. Launch GIMP with the system python3 first in PATH, e.g.
-  `env -u VIRTUAL_ENV PATH=/usr/bin:$PATH gimp`. `install_bridge.sh` warns
-  when the install-time `python3` can't import `gi`.
-- **`Cannot connect to GIMP bridge`** — GIMP isn't running, the bridge
-  wasn't started (Tools > MCP), or ports differ between GIMP's environment
-  and the MCP client config.
+  PyGObject is first in `PATH`, every Python plug-in fails to load. Launch
+  GIMP with the system python3 first in PATH, e.g.
+  `env -u VIRTUAL_ENV PATH=/usr/bin:$PATH gimp`. (`install_bridge.sh`
+  warns when the install-time `python3` can't import `gi`. Autostart
+  already sanitizes the child PATH this way.)
+- **Tools menu entry missing in GIMP** — bridge not installed / GIMP not
+  restarted since installing; check
+  `~/.config/GIMP/*/plug-ins/gimp_mcp_bridge/`.
 - **`close_image` says it could not close an image** — GIMP's Python API
   can't enumerate displays, so the bridge can only close displays it
-  created itself (via `create_canvas`/`open_image`). For images you opened
-  manually, close their window in GIMP instead.
-- **Tools menu entry missing** — bridge not installed / GIMP not restarted
-  since installing; check `~/.config/GIMP/*/plug-ins/gimp_mcp_bridge/`.
+  created itself (via `create_canvas`/`open_image`). For images you
+  opened manually, close their window in GIMP instead.
 - **Preview/export looks wrong** — `inspect_canvas` exports a flattened,
   optionally downscaled *copy*; the live image is never flattened by
   preview or png/jpg export.
@@ -101,7 +169,8 @@ senders work; execution itself runs on GIMP's main thread.
 ## Examples
 
 See [`examples/`](examples/README.md) — prompts and their GIMP-painted
-outputs (dog, home with garden, sunset lake).
+outputs (dog, home with garden, sunset lake), with notes on techniques
+and limitations.
 
 ## Tests
 
@@ -109,6 +178,17 @@ outputs (dog, home with garden, sunset lake).
 uv run --with mcp python -m unittest discover -s tests -v
 ```
 
-Covers framing (partial/chunked/large replies) and validation against a
-fake bridge. For a live check, install the bridge, start it in GIMP,
-then call `gimp_ping` → `create_canvas` → `inspect_canvas`.
+Covers framing (partial/chunked/large replies), validation, and autostart
+against a fake bridge. For a live check, install the bridge, then call
+`gimp_ping` → `create_canvas` → `inspect_canvas` (autostart launches GIMP
+for you).
+
+## Development: wire protocol
+
+One request per TCP connection: 4-byte big-endian length prefix + UTF-8
+JSON (max 64 MiB). Requests: `ping`, `exec_python {code}`,
+`list_images {image_id?}`, `export_preview {image_id?, max_dimension?}`,
+`export_image {path, image_id?, flatten}`. The bridge buffers partial
+reads per client on GLib's main loop, so payloads over 64 KiB and slow
+senders work; execution itself runs on GIMP's main thread (as the GIMP
+API requires).
