@@ -1,18 +1,21 @@
-"""MCP server that drives a GIMP 3 session via the socket bridge.
+"""MCP server that drives a GIMP 3 and/or Krita session via socket bridges.
 
 Autostart (default on): if a tool call finds no bridge listening, this
-server launches GIMP with the bridge plug-in started, waits for it to
-listen, and retries the call. GIMP uses $DISPLAY when set, otherwise a
-private Xvfb. Disable with GIMP_MCP_AUTOSTART=0. The plug-in must be
+server launches the app (GIMP, or Krita for krita_* tools) with its bridge
+plug-in started, waits for it to listen, and retries the call. The app
+uses $DISPLAY when set, otherwise a private Xvfb. Disable per backend
+with GIMP_MCP_AUTOSTART=0 / KRITA_MCP_AUTOSTART=0. The plug-ins must be
 installed (./install_bridge.sh). See README.md.
 
-Env: GIMP_MCP_HOST (127.0.0.1), GIMP_MCP_PORT (9877),
+Env (GIMP): GIMP_MCP_HOST (127.0.0.1), GIMP_MCP_PORT (9877),
 GIMP_MCP_TIMEOUT (seconds, 120), GIMP_MCP_AUTOSTART (1),
 GIMP_MCP_AUTOSTART_TIMEOUT (seconds, 60), GIMP_MCP_GIMP_BIN (gimp).
-The port must match the bridge's.
+Env (Krita): KRITA_MCP_HOST (127.0.0.1), KRITA_MCP_PORT (9878),
+KRITA_MCP_AUTOSTART (1), KRITA_MCP_BIN (krita).
+Ports must match the bridges'.
 
 Protocol: 4-byte big-endian length prefix + UTF-8 JSON, one request per
-connection (implemented in gimp_mcp_bridge.py).
+connection (implemented in gimp_mcp_bridge.py / krita_mcp_bridge.py).
 """
 import base64
 import json
@@ -37,7 +40,7 @@ from mcp.types import ImageContent
 mcp = FastMCP(
     "gimp-mcp",
     instructions=(
-        "Drive the user's open GIMP 3 session. Defaults resolve to the active "
+        "Drive the user's open GIMP 3 and/or Krita session (krita_* tools mirror the GIMP ones). Defaults resolve to the active "
         "(focused) image and the selected layer when image_id/layer_id are "
         "omitted. Call list_images to see open images and ids, analyse_image "
         "to measure colours/selection, and inspect_canvas/inspect_region to "
@@ -81,6 +84,13 @@ _AUTOSTART_PIDFILE = "/tmp/gimp_mcp_autostart.json"
 _autostart_lock = threading.Lock()
 _autostart_proc = None
 
+KRITA_HOST = os.environ.get("KRITA_MCP_HOST", "127.0.0.1")
+KRITA_PORT = int(os.environ.get("KRITA_MCP_PORT", "9878"))
+KRITA_AUTOSTART = _env_bool("KRITA_MCP_AUTOSTART", default=True)
+KRITA_BIN = os.environ.get("KRITA_MCP_BIN", "krita")
+_KRITA_PIDFILE = "/tmp/krita_mcp_autostart.json"
+_krita_autostart_proc = None
+
 
 class GimpBridgeError(RuntimeError):
     pass
@@ -98,8 +108,10 @@ def _recv_exact(sock, n):
     return b"".join(chunks)
 
 
-def _send_once(body: bytes) -> dict:
-    sock = socket.create_connection((GIMP_HOST, GIMP_PORT), timeout=TIMEOUT)
+def _send_once(body: bytes, host=None, port=None) -> dict:
+    sock = socket.create_connection(
+        (host or GIMP_HOST, port or GIMP_PORT), timeout=TIMEOUT
+    )
     with sock:
         sock.settimeout(TIMEOUT)
         sock.sendall(_HEADER.pack(len(body)) + body)
@@ -109,9 +121,11 @@ def _send_once(body: bytes) -> dict:
         return json.loads(_recv_exact(sock, length).decode("utf-8"))
 
 
-def _bridge_port_open() -> bool:
+def _bridge_port_open(host=None, port=None) -> bool:
     try:
-        with socket.create_connection((GIMP_HOST, GIMP_PORT), timeout=1):
+        with socket.create_connection(
+            (host or GIMP_HOST, port or GIMP_PORT), timeout=1
+        ):
             return True
     except OSError:
         return False
@@ -132,14 +146,6 @@ def _pid_alive(pid) -> bool:
         return state != "Z"  # zombie = dead, awaiting reap
     except OSError:
         return True
-
-
-def _read_pidfile():
-    try:
-        with open(_AUTOSTART_PIDFILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
 
 
 def _child_env(display):
@@ -164,9 +170,8 @@ def _free_display():
     return None
 
 
-def _launch_gimp():
-    """Start GIMP detached with the MCP bridge plug-in started; return Popen."""
-    log_path = "/tmp/gimp_mcp_gimp.log"
+def _launch_app(binary, args, pidfile, log_path, pid_key, label, extra_env=None):
+    """Start `binary` detached (with a private Xvfb if no DISPLAY); return Popen."""
     logf = open(log_path, "ab")
     xvfb_proc = None
     display = os.environ.get("DISPLAY") or None
@@ -174,8 +179,8 @@ def _launch_gimp():
         display = _free_display()
         if display is None or shutil.which("Xvfb") is None:
             raise GimpBridgeError(
-                "Cannot autostart GIMP: no DISPLAY set and no free Xvfb display. "
-                "Set DISPLAY, or start GIMP + Tools > MCP manually."
+                f"Cannot autostart {label}: no DISPLAY set and no free Xvfb display. "
+                f"Set DISPLAY, or start {label} manually."
             )
         xvfb_proc = subprocess.Popen(
             ["Xvfb", display, "-screen", "0", "1280x800x24"],
@@ -184,17 +189,19 @@ def _launch_gimp():
         )
         log.info("autostart: Xvfb on %s (pid %s)", display, xvfb_proc.pid)
     env = _child_env(display)
-    gimp_bin = shutil.which(GIMP_BIN, path=env["PATH"]) or GIMP_BIN
+    if extra_env:
+        env.update(extra_env)
+    bin_path = shutil.which(binary, path=env["PATH"]) or binary
     proc = subprocess.Popen(
-        [gimp_bin, "--batch-interpreter=plug-in-script-fu-eval",
-         "-b", "(plug-in-mcp-server RUN-NONINTERACTIVE)"],
+        [bin_path, *args],
         stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         env=env, start_new_session=True,
     )
-    log.info("autostart: launched %s (pid %s) on DISPLAY=%s, log %s", gimp_bin, proc.pid, display, log_path)
+    log.info("autostart: launched %s as %s (pid %s) on DISPLAY=%s, log %s",
+             bin_path, label, proc.pid, display, log_path)
     try:
-        with open(_AUTOSTART_PIDFILE, "w") as f:
-            json.dump({"gimp_pid": proc.pid,
+        with open(pidfile, "w") as f:
+            json.dump({pid_key: proc.pid,
                        "xvfb_pid": xvfb_proc.pid if xvfb_proc else None,
                        "display": display}, f)
     except OSError:
@@ -202,13 +209,42 @@ def _launch_gimp():
     return proc
 
 
-def _wait_for_bridge(proc) -> bool:
-    """Poll until the bridge listens; a short grace covers GIMP's
+def _launch_gimp():
+    """Start GIMP detached with the MCP bridge plug-in started; return Popen."""
+    return _launch_app(
+        GIMP_BIN,
+        ["--batch-interpreter=plug-in-script-fu-eval",
+         "-b", "(plug-in-mcp-server RUN-NONINTERACTIVE)"],
+        _AUTOSTART_PIDFILE, "/tmp/gimp_mcp_gimp.log", "gimp_pid", "GIMP",
+    )
+
+
+def _launch_krita():
+    """Start Krita detached (its MCP plug-in auto-starts the bridge on load)."""
+    extra_env = None
+    # Krita 5.3's embedded Python expects PyQt5 from the system dist-packages,
+    # which is not always on its PYTHONPATH ("Python cannot find the Qt5
+    # bindings" otherwise, and every Python plug-in fails to load).
+    if os.path.isdir("/usr/lib/python3/dist-packages/PyQt5"):
+        existing = os.environ.get("PYTHONPATH", "")
+        extra_env = {
+            "PYTHONPATH": "/usr/lib/python3/dist-packages"
+            + (os.pathsep + existing if existing else "")
+        }
+    return _launch_app(
+        KRITA_BIN, ["--nosplash"],
+        _KRITA_PIDFILE, "/tmp/krita_mcp_krita.log", "krita_pid", "Krita",
+        extra_env=extra_env,
+    )
+
+
+def _wait_for_bridge(proc, host=None, port=None) -> bool:
+    """Poll until the bridge listens; a short grace covers the app's
     single-instance forwarding (launcher exits, running instance starts it)."""
     deadline = time.monotonic() + AUTOSTART_TIMEOUT
     exit_deadline = None
     while time.monotonic() < deadline:
-        if _bridge_port_open():
+        if _bridge_port_open(host, port):
             return True
         if proc is not None and proc.poll() is not None:
             if exit_deadline is None:
@@ -216,81 +252,141 @@ def _wait_for_bridge(proc) -> bool:
             elif time.monotonic() > exit_deadline:
                 return False
         time.sleep(0.5)
-    return _bridge_port_open()
+    return _bridge_port_open(host, port)
 
 
-def _ensure_bridge() -> bool:
-    """Autostart GIMP+bridge if needed; True when the port accepts connections."""
-    global _autostart_proc
-    if _bridge_port_open() or not AUTOSTART:
-        return _bridge_port_open()
+def _backend_cfg(backend):
+    if backend == "krita":
+        return {
+            "host": KRITA_HOST, "port": KRITA_PORT, "autostart": KRITA_AUTOSTART,
+            "launch": _launch_krita, "pidfile": _KRITA_PIDFILE,
+            "pid_key": "krita_pid", "label": "Krita",
+            "proc_var": "_krita_autostart_proc",
+            "log_path": "/tmp/krita_mcp_krita.log",
+            "bridge_log": "/tmp/krita_mcp_bridge.log",
+            "manual_hint": (
+                "start Krita with the MCP plug-in installed/enabled "
+                "(./install_bridge.sh; it auto-starts on launch), or set KRITA_MCP_AUTOSTART=1"
+            ),
+        }
+    return {
+        "host": GIMP_HOST, "port": GIMP_PORT, "autostart": AUTOSTART,
+        "launch": _launch_gimp, "pidfile": _AUTOSTART_PIDFILE,
+        "pid_key": "gimp_pid", "label": "GIMP",
+        "proc_var": "_autostart_proc",
+        "log_path": "/tmp/gimp_mcp_gimp.log",
+        "bridge_log": "/tmp/gimp_mcp_bridge.log",
+        "manual_hint": (
+            "start GIMP and run Tools > MCP > Start MCP Socket Server, "
+            "or enable autostart (GIMP_MCP_AUTOSTART=1)"
+        ),
+    }
+
+
+def _read_pidfile(path=None):
+    try:
+        with open(path or _AUTOSTART_PIDFILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _ensure_bridge(backend="gimp") -> bool:
+    """Autostart the backend app+bridge if needed; True when its port accepts."""
+    cfg = _backend_cfg(backend)
+    host, port = cfg["host"], cfg["port"]
+    if _bridge_port_open(host, port) or not cfg["autostart"]:
+        return _bridge_port_open(host, port)
     with _autostart_lock:
-        if _bridge_port_open():
+        if _bridge_port_open(host, port):
             return True
-        proc = _autostart_proc
+        proc = globals().get(cfg["proc_var"])
         if proc is not None and proc.poll() is not None:
-            # Remembered GIMP has exited (killed/crashed/closed); forget it
-            # and fall through to a fresh launch instead of waiting on it.
-            log.info("autostart: previous GIMP exited (rc=%s), relaunching", proc.poll())
-            proc = _autostart_proc = None
+            # Remembered app process has exited (killed/crashed/closed);
+            # forget it and fall through to a fresh launch.
+            log.info("autostart: previous %s exited (rc=%s), relaunching", cfg["label"], proc.poll())
+            proc = None
+            globals()[cfg["proc_var"]] = None
         if proc is None:
-            recorded = _read_pidfile()
-            if recorded and _pid_alive(recorded.get("gimp_pid")):
+            recorded = _read_pidfile(cfg["pidfile"])
+            if recorded and _pid_alive(recorded.get(cfg["pid_key"])):
                 proc = None  # previous autostart still coming up; just wait
-                log.info("autostart: GIMP pid %s already starting, waiting", recorded.get("gimp_pid"))
+                log.info("autostart: %s pid %s already starting, waiting",
+                         cfg["label"], recorded.get(cfg["pid_key"]))
             else:
-                proc = _launch_gimp()
-                _autostart_proc = proc
-        return _wait_for_bridge(proc)
+                proc = cfg["launch"]()
+                globals()[cfg["proc_var"]] = proc
+        started = _wait_for_bridge(proc, host, port)
+        if not started and proc is not None:
+            # Process is alive but its bridge never came up (e.g. bind
+            # conflict at load). Kill it so the next call relaunches fresh
+            # instead of waiting on a bridgeless zombie every time.
+            kill = getattr(proc, "kill", None)
+            if kill is not None:
+                try:
+                    kill()
+                except Exception:
+                    pass
+            globals()[cfg["proc_var"]] = None
+        return started
 
 
-def send_to_gimp(payload: dict) -> dict:
+def _send_to(payload: dict, backend: str) -> dict:
+    cfg = _backend_cfg(backend)
+    host, port, label = cfg["host"], cfg["port"], cfg["label"]
     body = json.dumps(payload).encode("utf-8")
     if len(body) > MAX_PAYLOAD:
         raise GimpBridgeError(f"Payload too large: {len(body)} bytes")
     try:
-        return _send_once(body)
+        return _send_once(body, host, port)
     except ConnectionRefusedError as e:
-        if not AUTOSTART:
+        if not cfg["autostart"]:
             raise GimpBridgeError(
-                f"Cannot connect to GIMP bridge at {GIMP_HOST}:{GIMP_PORT} ({e}). "
-                "Autostart is disabled (GIMP_MCP_AUTOSTART=0); start GIMP and run "
-                "Tools > MCP > Start MCP Socket Server, or enable autostart."
+                f"Cannot connect to {label} bridge at {host}:{port} ({e}). "
+                f"Autostart is disabled; {cfg['manual_hint']}."
             ) from e
-        log.info("bridge not reachable at %s:%s, autostarting GIMP", GIMP_HOST, GIMP_PORT)
+        log.info("%s bridge not reachable at %s:%s, autostarting %s", label, host, port, label)
         try:
-            started = _ensure_bridge()
+            started = _ensure_bridge(backend)
         except GimpBridgeError:
             raise
         except Exception as autostart_error:
             raise GimpBridgeError(
-                f"Cannot connect to GIMP bridge at {GIMP_HOST}:{GIMP_PORT} ({e}) and "
+                f"Cannot connect to {label} bridge at {host}:{port} ({e}) and "
                 f"autostart failed: {autostart_error}"
             ) from autostart_error
         if not started:
             raise GimpBridgeError(
-                f"Autostarted GIMP but the bridge did not listen on {GIMP_HOST}:{GIMP_PORT} "
-                f"within {AUTOSTART_TIMEOUT:.0f}s. Check /tmp/gimp_mcp_gimp.log and "
-                "/tmp/gimp_mcp_bridge.log; is the plug-in installed (./install_bridge.sh)?"
+                f"Autostarted {label} but the bridge did not listen on {host}:{port} "
+                f"within {AUTOSTART_TIMEOUT:.0f}s. Check {cfg['log_path']} and "
+                f"{cfg['bridge_log']}; is the plug-in installed (./install_bridge.sh)?"
             ) from e
-        return _send_once(body)
+        return _send_once(body, host, port)
     except OSError as e:
         raise GimpBridgeError(
-            f"Cannot connect to GIMP bridge at {GIMP_HOST}:{GIMP_PORT} ({e}). "
-            "Is GIMP running with Tools > MCP > Start MCP Socket Server started?"
+            f"Cannot connect to {label} bridge at {host}:{port} ({e}). "
+            f"Is {label} running with its MCP bridge started?"
         ) from e
 
 
-def _call(payload: dict) -> dict:
-    """send_to_gimp that returns an error dict instead of raising."""
+def send_to_gimp(payload: dict) -> dict:
+    return _send_to(payload, "gimp")
+
+
+def send_to_krita(payload: dict) -> dict:
+    return _send_to(payload, "krita")
+
+
+def _call(payload: dict, backend: str = "gimp") -> dict:
+    """Send to a backend bridge; return an error dict instead of raising."""
     try:
-        return send_to_gimp(payload)
+        return _send_to(payload, backend)
     except Exception as e:  # connection, timeout, malformed reply
         return {"status": "error", "error": str(e)}
 
 
-def _exec(code: str) -> dict:
-    return _call({"type": "exec_python", "code": code})
+def _exec(code: str, backend: str = "gimp") -> dict:
+    return _call({"type": "exec_python", "code": code}, backend)
 
 
 def _fill(template: str, **values) -> str:
@@ -1124,6 +1220,479 @@ result = info
         IMAGE_ID=_lit(_image_id(image_id)),
     )
     return json.dumps(_exec(code))
+
+
+# --- Krita tools -------------------------------------------------------------
+# Krita documents/layers are addressed by name (or list index); None means
+# the active document / active node. The Krita bridge (port 9878) speaks
+# the same framed protocol as the GIMP bridge.
+
+def _doc_ref(value):
+    if value is None or isinstance(value, int):
+        return value
+    if not str(value):
+        raise ValueError("document name must not be empty")
+    return str(value)
+
+
+def _krita_call(payload: dict) -> dict:
+    return _call(payload, "krita")
+
+
+def _krita_exec(code: str) -> dict:
+    return _call({"type": "exec_python", "code": code}, "krita")
+
+
+@mcp.tool()
+def krita_ping() -> str:
+    """Check the Krita bridge is reachable and report version/open documents (also triggers Krita autostart)."""
+    return json.dumps(_krita_call({"type": "ping"}))
+
+
+@mcp.tool()
+def run_krita_python(python_code: str) -> str:
+    """
+    Execute arbitrary Krita Python code in the active Krita session.
+
+    Namespace: Krita, QColor, QImage, QByteArray, Qt, math, json, plus helpers
+    get_document(name=None) [active, else first], get_layer(doc, name=None)
+    [active node, else top paint layer], document_info(doc), node_info(node),
+    show_document(doc), and pixel-painting helpers fill_rect/fill_ellipse/
+    fill_polygon/fill_layer/paint_polyline/flip_document (all take
+    (doc, node, ...)). Assign to `result`; print() output returns as "stdout".
+    """
+    if not python_code or not python_code.strip():
+        raise ValueError("python_code must not be empty")
+    return json.dumps(_krita_exec(python_code))
+
+
+@mcp.tool()
+def krita_create_canvas(width: int, height: int, background_hex: str = "#ffffff", name: str = "Untitled") -> str:
+    """Create a fresh RGBA document in Krita filled with `background_hex` (#RRGGBB[AA]) and show it."""
+    w, h = _dim(width, "width"), _dim(height, "height")
+    color = _color(background_hex, "background_hex")
+    code = _fill(
+        """
+doc = Krita.instance().createDocument(__W__, __H__, __NAME__, "RGBA", "U8", "sRGB built-in", 72.0)
+if doc is None:
+    raise RuntimeError("Krita createDocument returned None")
+show_document(doc)
+nodes = doc.topLevelNodes()
+if nodes:
+    layer = nodes[0]
+else:
+    layer = doc.createNode("Background", "paintlayer")
+    doc.rootNode().addChildNode(layer, None)
+layer.setName("Background")
+fill_layer(doc, layer, __COLOR__)
+result = {"document_id": doc.name(), "image_id": doc.name(), "name": doc.name(), "layer_id": layer.name(), "width": doc.width(), "height": doc.height()}
+""",
+        W=str(w), H=str(h), NAME=_lit(name), COLOR=_lit(color),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_open_image(image_path: str) -> str:
+    """Open an image file from disk as a new document in Krita."""
+    path = _existing_file(image_path)
+    return json.dumps(_krita_call({"type": "open_image", "path": path}))
+
+
+@mcp.tool()
+def krita_list_images(document: str = None) -> str:
+    """
+    List open Krita documents — or one document if `document` (name or index) given.
+
+    Each document reports size/file, whether it is active, the active node
+    name, and every node (name, type, opacity, visibility, selected flag).
+    """
+    return json.dumps(_krita_call({"type": "list_images", "document": _doc_ref(document)}))
+
+
+@mcp.tool()
+def krita_analyse_image(document: str = None, grid: int = 16) -> str:
+    """
+    Measure a Krita document (default: active): average/dominant colour,
+    luminance min/mean/max, layer info, and a grid×grid sampled-colour map
+    (grid ≤ 16). Colours come from the flattened projection.
+    """
+    grid = int(grid)
+    if not 1 <= grid <= 64:
+        raise ValueError(f"grid must be 1..64, got {grid}")
+    return json.dumps(_krita_call({
+        "type": "analyse_image", "document": _doc_ref(document), "grid": grid,
+    }))
+
+
+@mcp.tool()
+def krita_sample_pixel(x: int, y: int, document: str = None) -> str:
+    """Sample the composited colour at pixel (x, y) of a Krita document (sRGB hex + linear RGBA)."""
+    return json.dumps(_krita_call({
+        "type": "sample_pixel", "x": _coord(x, "x", minimum=0),
+        "y": _coord(y, "y", minimum=0), "document": _doc_ref(document),
+    }))
+
+
+@mcp.tool()
+def krita_inspect_canvas(document: str = None, max_dimension: int = 1280) -> list:
+    """Render a Krita document to PNG and return it as an image for visual inspection (live document untouched)."""
+    return _preview_content(_krita_call({
+        "type": "export_preview", "document": _doc_ref(document),
+        "max_dimension": int(max_dimension) if max_dimension else None,
+    }))
+
+
+@mcp.tool()
+def krita_inspect_region(
+    x: int, y: int, width: int, height: int,
+    document: str = None, max_dimension: int = 768,
+) -> list:
+    """Return a zoomed PNG of one region of a Krita document for detailed inspection."""
+    return _preview_content(_krita_call({
+        "type": "export_preview", "document": _doc_ref(document),
+        "max_dimension": int(max_dimension) if max_dimension else None,
+        "region": {
+            "x": _coord(x, "x", minimum=0), "y": _coord(y, "y", minimum=0),
+            "width": _dim(width, "width"), "height": _dim(height, "height"),
+        },
+    }))
+
+
+def _krita_new_layer_code(layer_name_literal):
+    return _fill(
+        """
+node = doc.createNode(__LAYER_NAME__, "paintlayer")
+above = doc.activeNode()
+doc.rootNode().addChildNode(node, above)
+if node.name() not in [n.name() for n in doc.topLevelNodes()]:
+    raise RuntimeError("addChildNode failed for new layer")
+""",
+        LAYER_NAME=layer_name_literal,
+    )
+
+
+@mcp.tool()
+def krita_add_layer(
+    name: str = "New Layer",
+    document: str = None,
+    opacity: float = 100.0,
+    color_hex: str = None,
+) -> str:
+    """Add a paint layer to a Krita document (default: active), optionally filled with `color_hex`."""
+    code = (
+        f"doc = get_document({_lit(_doc_ref(document))})\n"
+        + _krita_new_layer_code(_lit(name))
+        + _fill(
+            """
+node.setOpacity(__OPACITY__)
+if __COLOR__:
+    fill_layer(doc, node, __COLOR__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc)}
+""",
+            OPACITY=str(int(round(_opacity(opacity) / 100.0 * 255))),
+            COLOR=_lit(_color(color_hex) if color_hex else None),
+        )
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_fill_rectangle(
+    x: int, y: int, width: int, height: int,
+    color_hex: str = "#ff0000", layer_name: str = "Rectangle",
+    opacity: float = 100.0, document: str = None,
+) -> str:
+    """Add a solid-colour rectangle as its own paint layer in Krita at (x, y)."""
+    code = (
+        f"doc = get_document({_lit(_doc_ref(document))})\n"
+        + _krita_new_layer_code(_lit(layer_name))
+        + _fill(
+            """
+node.setOpacity(__OPACITY__)
+fill_rect(doc, node, __X__, __Y__, __W__, __H__, __COLOR__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc)}
+""",
+            OPACITY=str(int(round(_opacity(opacity) / 100.0 * 255))),
+            COLOR=_lit(_color(color_hex)),
+            X=str(_coord(x, "x")), Y=str(_coord(y, "y")),
+            W=str(_dim(width, "width")), H=str(_dim(height, "height")),
+        )
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_fill_ellipse(
+    x: int, y: int, width: int, height: int,
+    color_hex: str = "#0000ff", layer_name: str = "Ellipse",
+    opacity: float = 100.0, document: str = None,
+) -> str:
+    """Add a solid-colour filled ellipse as its own paint layer in Krita at (x, y)."""
+    code = (
+        f"doc = get_document({_lit(_doc_ref(document))})\n"
+        + _krita_new_layer_code(_lit(layer_name))
+        + _fill(
+            """
+node.setOpacity(__OPACITY__)
+fill_ellipse(doc, node, __X__, __Y__, __W__, __H__, __COLOR__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc)}
+""",
+            OPACITY=str(int(round(_opacity(opacity) / 100.0 * 255))),
+            COLOR=_lit(_color(color_hex)),
+            X=str(_coord(x, "x")), Y=str(_coord(y, "y")),
+            W=str(_dim(width, "width")), H=str(_dim(height, "height")),
+        )
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_draw_line(
+    x1: int, y1: int, x2: int, y2: int,
+    color_hex: str = "#000000", brush_size: float = 5.0,
+    document: str = None, layer_name: str = None, new_layer_name: str = "Drawing",
+) -> str:
+    """
+    Paint a straight brush stroke in Krita.
+
+    Paints on the named layer if `layer_name` given, else on a new paint
+    layer `new_layer_name`. Coordinates are document coordinates.
+    """
+    if not 0 < float(brush_size) <= 1000:
+        raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
+    if layer_name is not None:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            f"node = get_layer(doc, {_lit(_doc_ref(layer_name))})\n"
+        )
+    else:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            + _krita_new_layer_code(_lit(new_layer_name))
+        )
+    code = layer_code + _fill(
+        """
+paint_polyline(doc, node, [(float(__X1__), float(__Y1__)), (float(__X2__), float(__Y2__))], __COLOR__, __SIZE__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc)}
+""",
+        COLOR=_lit(_color(color_hex)), SIZE=repr(float(brush_size)),
+        X1=str(_coord(x1, "x1")), Y1=str(_coord(y1, "y1")),
+        X2=str(_coord(x2, "x2")), Y2=str(_coord(y2, "y2")),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_set_layer_properties(
+    layer_name: str,
+    document: str = None,
+    name: str = None,
+    opacity: float = None,
+    visible: bool = None,
+) -> str:
+    """Update a Krita node's name/opacity (0..100)/visibility; only provided fields change."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+node = get_layer(doc, __LAYER__)
+if __NAME__ is not None:
+    node.setName(__NAME__)
+if __OPACITY__ is not None:
+    node.setOpacity(__OPACITY__)
+if __VISIBLE__ is not None:
+    node.setVisible(__VISIBLE__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc)}
+""",
+        DOC=_lit(_doc_ref(document)), LAYER=_lit(_doc_ref(layer_name)),
+        NAME=_lit(name),
+        OPACITY=str(int(round(_opacity(opacity) / 100.0 * 255))) if opacity is not None else "None",
+        VISIBLE=_lit(visible),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_duplicate_layer(layer_name: str, document: str = None) -> str:
+    """Duplicate a Krita node (copy inserted above the original)."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+node = get_layer(doc, __LAYER__)
+copy = node.duplicate()
+try:
+    parent = node.parentNode()
+except Exception:
+    parent = None
+if parent is None:
+    parent = doc.rootNode()
+parent.addChildNode(copy, node)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(copy, doc)}
+""",
+        DOC=_lit(_doc_ref(document)), LAYER=_lit(_doc_ref(layer_name)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_delete_layer(layer_name: str, document: str = None) -> str:
+    """Delete a Krita node by name."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+node = get_layer(doc, __LAYER__)
+try:
+    parent = node.parentNode()
+except Exception:
+    parent = None
+if parent is None:
+    parent = doc.rootNode()
+removed = parent.removeChildNode(node)
+if not removed:
+    raise RuntimeError("removeChildNode failed; parent methods: " + str([m for m in dir(parent) if "remove" in m.lower() or "delete" in m.lower()]))
+result = {"document_id": doc.name(), "image_id": doc.name(), "deleted_layer": __LAYER__}
+""",
+        DOC=_lit(_doc_ref(document)), LAYER=_lit(_doc_ref(layer_name)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_resize_image(width: int, height: int, document: str = None) -> str:
+    """Scale a Krita document (all layers) to width x height."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+try:
+    xr = doc.xResolution()
+except Exception:
+    xr = 72.0
+try:
+    yr = doc.yResolution()
+except Exception:
+    yr = 72.0
+doc.scaleImage(__W__, __H__, xr, yr, "Bilinear")
+result = document_info(doc)
+""",
+        DOC=_lit(_doc_ref(document)),
+        W=str(_dim(width, "width")), H=str(_dim(height, "height")),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_rotate_image(degrees: float, document: str = None) -> str:
+    """Rotate a Krita document by any angle in degrees (positive = clockwise)."""
+    if not -360.0 <= float(degrees) <= 360.0:
+        raise ValueError(f"degrees must be -360..360, got {degrees}")
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+doc.rotateImage(math.radians(__DEG__))
+result = document_info(doc)
+""",
+        DOC=_lit(_doc_ref(document)), DEG=repr(float(degrees)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_crop_image(x: int, y: int, width: int, height: int, document: str = None) -> str:
+    """
+    Crop a Krita document to width x height at offset (x, y).
+
+    Uses the document crop API when the running Krita version exposes one;
+    otherwise returns an error listing the available crop-related methods.
+    """
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+fn = getattr(doc, "crop", None) or getattr(doc, "cropImage", None)
+if fn is None:
+    raise RuntimeError("This Krita version exposes no document crop method; candidates: " + str([m for m in dir(doc) if "crop" in m.lower() or "canvas" in m.lower()]))
+fn(__X__, __Y__, __W__, __H__)
+result = document_info(doc)
+""",
+        DOC=_lit(_doc_ref(document)),
+        X=str(_coord(x, "x", minimum=0)), Y=str(_coord(y, "y", minimum=0)),
+        W=str(_dim(width, "width")), H=str(_dim(height, "height")),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_flip_image(orientation: str = "horizontal", document: str = None) -> str:
+    """Flip a Krita document horizontally or vertically (paint layers' pixels; vector/text nodes untouched)."""
+    if orientation not in ("horizontal", "vertical"):
+        raise ValueError(f"orientation must be 'horizontal' or 'vertical', got {orientation!r}")
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+flip_document(doc, __HORIZ__)
+result = document_info(doc)
+""",
+        DOC=_lit(_doc_ref(document)), HORIZ=_lit(orientation == "horizontal"),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_save_image(path: str, document: str = None) -> str:
+    """
+    Export/save a Krita document to `path` (.png/.jpg flattened projection, .kra native).
+
+    Use .kra to keep the layered document editable in Krita.
+    """
+    ext = os.path.splitext(path or "")[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".kra"):
+        raise ValueError(f"path must end in .png, .jpg, .jpeg or .kra, got {path!r}")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    return json.dumps(_krita_call({
+        "type": "export_image",
+        "path": os.path.abspath(path),
+        "document": _doc_ref(document),
+    }))
+
+
+@mcp.tool()
+def krita_export_layer(path: str, document: str = None, layer_name: str = None) -> str:
+    """Export one Krita node (default: active node) to `path` (.png/.jpg/.jpeg) at document size."""
+    ext = os.path.splitext(path or "")[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg"):
+        raise ValueError(f"path must end in .png, .jpg or .jpeg, got {path!r}")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    return json.dumps(_krita_call({
+        "type": "export_layer",
+        "path": os.path.abspath(path),
+        "document": _doc_ref(document),
+        "layer": _doc_ref(layer_name),
+    }))
+
+
+@mcp.tool()
+def krita_close_image(document: str = None) -> str:
+    """Close a Krita document (default: active). Unsaved changes may be discarded depending on Krita's API."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+info = {"closed_document": doc.name(), "image_id": doc.name()}
+try:
+    doc.setModified(False)  # avoid Krita's modal save-changes dialog on close()
+except Exception:
+    pass
+closed = False
+inst = Krita.instance()
+if hasattr(inst, "closeDocument"):
+    closed = inst.closeDocument(doc)
+elif hasattr(doc, "close"):
+    closed = doc.close()
+if not closed:
+    raise RuntimeError("closing failed/unavailable; close-related methods: " + str([m for m in dir(inst) if "clos" in m.lower()] + [m for m in dir(doc) if "clos" in m.lower()]))
+result = info
+""",
+        DOC=_lit(_doc_ref(document)),
+    )
+    return json.dumps(_krita_exec(code))
 
 
 if __name__ == "__main__":

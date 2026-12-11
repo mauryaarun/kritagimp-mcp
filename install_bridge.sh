@@ -3,7 +3,8 @@
 # then start the bridge from Tools > MCP > Start MCP Socket Server.
 set -euo pipefail
 
-SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gimp_mcp_bridge.py"
+BRIDGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$BRIDGE_DIR/gimp_mcp_bridge.py"
 CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 # Pick the newest GIMP config dir that exists, else default to 3.2.
@@ -28,3 +29,13 @@ if ! python3 -c "import gi" 2>/dev/null; then
     echo '         Launch GIMP with the system python3 first in PATH (e.g. env -u VIRTUAL_ENV PATH=/usr/bin:$PATH gimp),' >&2
     echo "         or install pygobject for the python3 that GIMP will use." >&2
 fi
+
+# --- Krita plug-in ---
+KRITA_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+KRITA_PY="${KRITA_DATA}/krita/pykrita"
+DEST_K="${KRITA_PY}/gimp_mcp_bridge_krita"
+mkdir -p "$DEST_K"
+cp "$BRIDGE_DIR/krita_bridge/gimp_mcp_bridge_krita/"*.py "$DEST_K/"
+cp "$BRIDGE_DIR/krita_bridge/kritapykrita_gimp_mcp_bridge.desktop" "$KRITA_PY/"
+echo "Installed Krita bridge to: $DEST_K (desktop file in $KRITA_PY)"
+echo "Restart Krita; its MCP bridge auto-starts on launch (enable it under Settings > Python Plugin Manager if needed)."

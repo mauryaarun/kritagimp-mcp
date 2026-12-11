@@ -147,6 +147,74 @@ class TestServer(unittest.TestCase):
         srv.apply_adjustment(desaturate="luma")
         self.assertIn("getattr(Gimp.DesaturateMode, 'LUMA')", self.bridge.last_payload["code"])
 
+    def test_krita_ping_and_payloads(self):
+        old_port, old_auto = srv.KRITA_PORT, srv.KRITA_AUTOSTART
+        srv.KRITA_PORT, srv.KRITA_AUTOSTART = srv.GIMP_PORT, False
+        try:
+            res = json.loads(srv.krita_ping())
+            self.assertEqual(res["status"], "ok")
+            srv.krita_create_canvas(320, 240, "#AABBCC", "T")
+            code = self.bridge.last_payload["code"]
+            self.assertIn("createDocument", code)
+            self.assertIn("'#aabbcc'", code)
+            srv.krita_list_images("doc1")
+            self.assertEqual(self.bridge.last_payload["type"], "list_images")
+            self.assertEqual(self.bridge.last_payload["document"], "doc1")
+            srv.krita_fill_rectangle(1, 2, 30, 40, "#ff0000")
+            self.assertIn("fill_rect", self.bridge.last_payload["code"])
+        finally:
+            srv.KRITA_PORT, srv.KRITA_AUTOSTART = old_port, old_auto
+
+    def test_krita_validation(self):
+        with self.assertRaises(ValueError):
+            srv.krita_create_canvas(320, 240, background_hex="red")
+        with self.assertRaises(ValueError):
+            srv.krita_flip_image(orientation="diagonal")
+        with self.assertRaises(ValueError):
+            srv.krita_save_image("/tmp/x.xcf")
+
+    def test_krita_autostart_fake_launcher(self):
+        port = self._dead_port()
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        def fake_launch():
+            listener.bind(("127.0.0.1", port))
+            listener.listen(5)
+
+            def serve():
+                while True:
+                    try:
+                        conn, _ = listener.accept()
+                    except OSError:
+                        return
+                    try:
+                        with conn:
+                            (n,) = _HEADER.unpack(_recv_exact(conn, 4))
+                            _recv_exact(conn, n)
+                            body = json.dumps({"status": "ok", "version": "fake-krita"}).encode()
+                            conn.sendall(_HEADER.pack(len(body)) + body)
+                    except (ConnectionError, OSError, struct.error):
+                        continue
+
+            threading.Thread(target=serve, daemon=True).start()
+            return DummyProc()
+
+        old = (srv.KRITA_PORT, srv.KRITA_AUTOSTART, srv._launch_krita, srv._krita_autostart_proc)
+        srv.KRITA_PORT, srv.KRITA_AUTOSTART = port, True
+        srv._launch_krita, srv._krita_autostart_proc = fake_launch, None
+        try:
+            res = json.loads(srv.krita_ping())
+        finally:
+            srv.KRITA_PORT, srv.KRITA_AUTOSTART, srv._launch_krita, srv._krita_autostart_proc = old
+            listener.close()
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["version"], "fake-krita")
+
     def test_inspect_canvas_returns_image(self):
         content = srv.inspect_canvas()
         self.assertEqual(len(content), 1)

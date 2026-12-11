@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=gimp_mcp_bridge_krita
+Name=GIMP/Krita MCP Bridge
+Comment=Socket bridge letting an MCP server drive Krita (auto-starts on launch)

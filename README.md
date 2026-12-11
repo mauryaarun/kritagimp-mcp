@@ -1,19 +1,25 @@
-# GIMP MCP — create images with GIMP, from a prompt
+# GIMP & Krita MCP — create images with GIMP or Krita, from a prompt
 
-**An MCP server that turns your AI assistant into a GIMP artist.**
+**An MCP server that turns your AI assistant into a GIMP/Krita artist.**
 Describe the image you want in plain language and the assistant creates
-it natively inside a real **GIMP 3.x** session — drawing layered shapes,
-brush strokes, and text, visually inspecting its own work, fixing it,
-and exporting the finished piece as PNG/JPG/XCF. No manual GIMP
-clicking, no screenshots: the artwork is built from editable layers in
-GIMP itself.
+it natively inside a real **GIMP 3.x** or **Krita 5.x** session — drawing
+layered shapes, brush strokes, and text, visually inspecting its own
+work, fixing it, and exporting the finished piece as PNG/JPG (plus
+GIMP `.xcf` / Krita `.kra` native). No manual clicking, no screenshots:
+the artwork is built from editable layers in the app itself.
 
 ```
 You ──prompt──▶ MCP client (e.g. OpenCode) ──stdio──▶ gimp_mcp_server.py
-                                                          │ TCP localhost:9877
-                                                          ▼
-                                        gimp_mcp_bridge.py (GIMP plug-in) ──▶ GIMP 3 canvas
+                                                          ├─ TCP localhost:9877 ─▶ gimp_mcp_bridge.py (GIMP plug-in)
+                                                          └─ TCP localhost:9878 ─▶ krita_mcp_bridge.py (Krita plug-in)
 ```
+
+GIMP tools are the unprefixed ones (`create_canvas`, `inspect_canvas`,
+`run_gimp_python`, …); Krita equivalents carry a `krita_` prefix
+(`krita_create_canvas`, `krita_inspect_canvas`, `run_krita_python`, …)
+with parallel semantics — documents/layers addressed by name, defaults
+resolve to the active document/node. A side-by-side render of 50 prompts
+in both apps lives in [`examples/comparison/`](examples/comparison/README.md).
 
 ## What you can create
 
@@ -48,6 +54,12 @@ support both workflows.
    ```
 
    Restart GIMP after installing.
+
+   The same installer also installs the **Krita** plug-in
+   (`krita_bridge/` → `~/.local/share/krita/pykrita/`). Restart Krita
+   afterwards; its bridge auto-starts on launch (port 9878, no manual
+   start needed — if it doesn't come up, enable “GIMP/Krita MCP Bridge”
+   under **Settings > Python Plugin Manager**).
 
 2. **Connect your MCP client:** point it at `mcp_client_config` (edit
    the absolute path in `args` if you moved this directory). It runs via
@@ -161,6 +173,28 @@ image / its top layer) and return the ids they created, so calls can be
 chained. Validation errors (bad color/size/path) raise immediately;
 bridge/connection failures return `{"status": "error", "error": ...}`.
 
+### Krita tools
+
+Same operations against Krita documents (addressed by document/layer
+**name**, or list index; `None` = active document/node):
+
+| Tool | Purpose |
+|---|---|
+| `krita_ping`, `run_krita_python` | Bridge check; arbitrary Krita Python (`Krita`, `QImage`, … plus `get_document`/`get_layer` and pixel-painting helpers `fill_rect`, `fill_ellipse`, `fill_polygon`, `paint_polyline`, `flip_document`) |
+| `krita_create_canvas`, `krita_open_image` | New RGBA document filled with a colour; open a file |
+| `krita_list_images`, `krita_analyse_image`, `krita_sample_pixel` | Documents/layers, colour analysis, single-pixel sampling |
+| `krita_inspect_canvas`, `krita_inspect_region` | PNG previews of the document / a region |
+| `krita_add_layer`, `krita_fill_rectangle`, `krita_fill_ellipse`, `krita_draw_line` | Paint layers, solid shapes, brush strokes |
+| `krita_set_layer_properties`, `krita_duplicate_layer`, `krita_delete_layer` | Rename/opacity/visibility, copy, remove nodes |
+| `krita_resize_image`, `krita_rotate_image`, `krita_crop_image`, `krita_flip_image` | Scale, rotate any angle, crop, flip (paint layers) |
+| `krita_save_image`, `krita_export_layer` | Export PNG/JPG or native `.kra`; export one layer |
+| `krita_close_image` | Close a document (marks it saved first to avoid save dialogs) |
+
+Krita limitations today: no text-layer tool yet (use
+`run_krita_python`), flip is pixel-based on paint layers, and selection
+introspection returns `null` in `krita_analyse_image` (plug-in API
+limitation).
+
 ## Configuration
 
 Server-side environment variables (set in your MCP client's `env` block):
@@ -173,6 +207,10 @@ Server-side environment variables (set in your MCP client's `env` block):
 | `GIMP_MCP_AUTOSTART` | `1` | Launch GIMP on first tool call if no bridge is listening |
 | `GIMP_MCP_AUTOSTART_TIMEOUT` | `60` | Seconds to wait for autostarted GIMP to listen |
 | `GIMP_MCP_GIMP_BIN` | `gimp` | GIMP executable used by autostart |
+| `KRITA_MCP_HOST` | `127.0.0.1` | Krita bridge host |
+| `KRITA_MCP_PORT` | `9878` | Krita bridge port — must match the Krita plug-in's environment |
+| `KRITA_MCP_AUTOSTART` | `1` | Launch Krita on first `krita_*` call if its bridge isn't listening |
+| `KRITA_MCP_BIN` | `krita` | Krita executable used by autostart |
 
 Autostart details: GIMP uses `$DISPLAY` when set (you can watch it work),
 otherwise the server starts a private Xvfb. Autostarted processes are
@@ -208,12 +246,27 @@ the bridge's environment and the server's.
 - Bridge errors are logged to stderr of the GIMP process and to
   `/tmp/gimp_mcp_bridge.log`; `run_gimp_python` tracebacks come back in
   the tool response.
+- **Krita bridge not listening** — the plug-in may be disabled: enable
+  “GIMP/Krita MCP Bridge” in **Settings > Python Plugin Manager**
+  (or add `enable_gimp_mcp_bridge_krita=true` under `[python]` in
+  `~/.config/kritarc` while Krita is closed). On Debian/Krita 5.3,
+  Krita's embedded Python also needs the system PyQt5 on its path —
+  launch with `PYTHONPATH=/usr/lib/python3/dist-packages:$PYTHONPATH krita`
+  if the log says “Python cannot find the Qt5 bindings” (autostart does
+  this automatically when that directory exists). The bridge retries
+  binding every 5 s, so a transient port conflict with another Krita
+  instance resolves once that instance exits.
+- **Krita export looks one layer stale** — update the installed plug-in
+  (`./install_bridge.sh` + restart Krita): current versions update the
+  node and refresh the projection before exporting/analysing.
 
 ## Examples
 
 See [`examples/`](examples/README.md) — prompts and their GIMP-painted
 outputs (dog, home with garden, sunset lake), with notes on techniques
-and limitations.
+and limitations. For a head-to-head, [`examples/comparison/`](examples/comparison/README.md)
+renders the **same 50 prompts in both GIMP and Krita** (100 images, with
+contact sheets).
 
 ## Tests
 
@@ -231,7 +284,10 @@ for you).
 One request per TCP connection: 4-byte big-endian length prefix + UTF-8
 JSON (max 64 MiB). Requests: `ping`, `exec_python {code}`,
 `list_images {image_id?}`, `export_preview {image_id?, max_dimension?}`,
-`export_image {path, image_id?, flatten}`. The bridge buffers partial
-reads per client on GLib's main loop, so payloads over 64 KiB and slow
-senders work; execution itself runs on GIMP's main thread (as the GIMP
-API requires).
+`export_image {path, image_id?, flatten}`. The GIMP bridge buffers
+partial reads per client on GLib's main loop, so payloads over 64 KiB
+and slow senders work; execution itself runs on GIMP's main thread (as
+the GIMP API requires). The Krita bridge speaks the same protocol on
+port 9878 (documents addressed by name via the `document` key instead
+of `image_id`), accepting sockets on worker threads and executing every
+command on Krita's main (Qt) thread via a queued signal.
