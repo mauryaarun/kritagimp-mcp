@@ -94,6 +94,42 @@ Behind the scenes each request runs the same loop:
 - **Bring your own photo** for realism: generate/supply an image file,
   ask the assistant to import and compose it in GIMP.
 
+## Working on images you already have open
+
+You don't have to start from a blank canvas. Point the assistant at any
+image already open in GIMP (or ask it to `open_image` a file) and it can
+read and modify it:
+
+- **Defaults follow your focus.** When `image_id`/`layer_id` are omitted,
+  tools act on the *active* image (the focused display GIMP reports) and
+  the *selected* layer — the same image/layer the GIMP UI shows as
+  current. (Limitation: GIMP's Python API can only map a display back to
+  its image for displays the bridge created; for manually opened images
+  it falls back to the first open image — pass explicit ids from
+  `list_images` when in doubt.)
+- **Read & analyse**: `analyse_image` reports size, layers, selection
+  bounds, average/dominant colours, luminance range, and a grid of
+  sampled colours; `sample_pixel` reads one composited pixel;
+  `inspect_region` returns a zoomed preview of any region;
+  `inspect_canvas` shows the whole image. The assistant can therefore
+  answer “what colours are in this photo?”, “what's at (400, 300)?”,
+  or check a corner at full resolution before editing it.
+- **Modify**: adjust brightness/contrast, desaturate, or invert a layer
+  (`apply_adjustment`); change blend modes (`set_layer_properties`);
+  flip the image; make rectangular selections and fill them
+  (`select_rectangle` + `fill_selection`); edit existing text layers
+  (`edit_text_layer`); export a single layer (`export_layer`).
+- **No undo/redo tool**: GIMP 3.2's plug-in API exposes no undo
+  procedure (only undo-group management), so ask the assistant to
+  duplicate a layer before destructive edits if you want an easy
+  revert.
+
+Example prompts: “analyse the open image and tell me its main colours” ·
+“select the top-left quadrant and fill it red” · “brighten the selected
+layer a bit and desaturate the background layer” · “zoom into the
+bottom-right corner and tell me what's there” · “export just the logo
+layer as a transparent PNG”.
+
 ## Tools
 
 | Tool | Purpose |
@@ -102,16 +138,23 @@ Behind the scenes each request runs the same loop:
 | `create_canvas` / `create_canvas_and_draw_shapes` | New filled RGB canvas (`create_canvas_and_draw_shapes` is the legacy name) |
 | `open_image` | Open a file as a new displayed image |
 | `import_image_as_layer` | Add a file (e.g. AI-generated PNG) as a layer, with offset/opacity |
-| `list_images` | Open images + every layer's id/size/offset/opacity/mode |
+| `list_images` | Open images (active flag, selected layers) + every layer's id/size/offset/opacity/mode |
+| `analyse_image` | Measure an image: average/dominant colours, luminance, selection bounds, sampled-colour grid |
+| `sample_pixel` | Composited colour at one (x, y) pixel (sRGB hex + linear RGBA) |
 | `inspect_canvas` | PNG preview of a canvas back to the LLM (downscaled copy; live image untouched) |
+| `inspect_region` | Zoomed PNG preview of one region (x, y, width, height) for detailed checks |
 | `add_layer`, `add_text_layer` | Blank/filled layers; text layers (font/color/size) |
 | `draw_line`, `draw_rectangle_outline` | Brush strokes on a given or new `Drawing` layer |
 | `fill_rectangle`, `fill_ellipse` | Solid shapes, each its own layer |
-| `set_layer_properties`, `duplicate_layer`, `delete_layer` | Layer rename/opacity/visibility/offset, copy, remove |
-| `resize_image`, `crop_image`, `rotate_image` | Whole-image transforms (rotate: 90/180/270°) |
+| `set_layer_properties`, `duplicate_layer`, `delete_layer` | Layer rename/opacity/visibility/offset/blend mode, copy, remove |
+| `apply_adjustment` | Brightness/contrast (−1…1), desaturate, invert a layer |
+| `edit_text_layer` | Change an existing text layer's text/colour/font |
+| `resize_image`, `crop_image`, `rotate_image`, `flip_image` | Whole-image transforms (rotate: 90/180/270°; flip: horizontal/vertical) |
+| `select_rectangle`, `fill_selection`, `clear_selection` | Rectangular selections and solid fills |
 | `save_image` | Export `.png`/`.jpg` (from a flattened copy) or save `.xcf` |
+| `export_layer` | Export one layer as its own image file |
 | `close_image` | Close an image, discarding changes |
-| `run_gimp_python` | Escape hatch: arbitrary GIMP 3 Python in-session (gradients, filters, custom painting) with helpers `get_image()`, `get_layer()`, `image_info()`, `layer_info()`, `show_image()`, `close_image()`; assign to `result` |
+| `run_gimp_python` | Escape hatch: arbitrary GIMP 3 Python in-session (gradients, filters, custom painting) with helpers `get_image()` [active, else first], `get_layer()` [selected, else top], `image_info()`, `layer_info()`, `show_image()`, `close_image()`; assign to `result` |
 
 IDs: most tools take optional `image_id`/`layer_id` (default: first open
 image / its top layer) and return the ids they created, so calls can be

@@ -33,7 +33,7 @@ from gi.repository import Gegl, Gio, Gimp, GimpUi, GLib, GObject  # noqa: E402
 
 HOST = os.environ.get("GIMP_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GIMP_MCP_PORT", "9877"))
-BRIDGE_VERSION = "2.0"
+BRIDGE_VERSION = "2.1"
 PROTOCOL = 1
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct(">I")
@@ -55,11 +55,18 @@ log = logging.getLogger("gimp-mcp-bridge")
 # --- helpers exposed to exec_python code -----------------------------------
 
 def get_image(image_id=None):
-    """Return the image with `image_id`, or the first open image."""
+    """Return the image with `image_id`, else the active (focused) image,
+    else the first open image. "Active" is resolved through the focused
+    display when it is one this bridge created (see _active_image_id)."""
     images = Gimp.get_images() or []
     if not images:
         raise RuntimeError("No image open in GIMP")
     if image_id is None:
+        active_id = _active_image_id()
+        if active_id is not None:
+            for img in images:
+                if img.get_id() == active_id:
+                    return img
         return images[0]
     for img in images:
         if img.get_id() == image_id:
@@ -80,8 +87,12 @@ def _walk_layers(img):
 
 
 def get_layer(img, layer_id=None):
-    """Return layer `layer_id` of `img` (searching groups), or its top layer."""
+    """Return layer `layer_id` of `img` (searching groups), else the
+    currently selected layer in GIMP's UI, else its top layer."""
     if layer_id is None:
+        selected = img.get_selected_layers() or []
+        if selected:
+            return selected[0]
         layers = img.get_layers() or []
         if not layers:
             raise RuntimeError("Image has no layers")
@@ -92,8 +103,11 @@ def get_layer(img, layer_id=None):
     raise RuntimeError(f"No layer with id {layer_id} in image {img.get_id()}")
 
 
-def layer_info(layer):
+def layer_info(layer, selected_ids=None):
     _ok, offx, offy = layer.get_offsets()
+    if selected_ids is None:
+        img = layer.get_image()
+        selected_ids = {l.get_id() for l in (img.get_selected_layers() or [])} if img else set()
     return {
         "layer_id": layer.get_id(),
         "name": layer.get_name(),
@@ -104,17 +118,21 @@ def layer_info(layer):
         "opacity": layer.get_opacity(),
         "mode": layer.get_mode().name,
         "visible": layer.get_visible(),
+        "selected": layer.get_id() in selected_ids,
         "is_text_layer": bool(layer.is_text_layer()),
     }
 
 
 def image_info(img):
+    selected_ids = {l.get_id() for l in (img.get_selected_layers() or [])}
     info = {
         "image_id": img.get_id(),
         "name": img.get_name(),
         "width": img.get_width(),
         "height": img.get_height(),
-        "layers": [layer_info(layer) for layer in _walk_layers(img)],
+        "active": img.get_id() == _active_image_id(),
+        "selected_layer_ids": sorted(selected_ids),
+        "layers": [layer_info(layer, selected_ids) for layer in _walk_layers(img)],
     }
     try:
         f = img.get_file()
@@ -128,6 +146,26 @@ def image_info(img):
 # no way to enumerate displays or map one to its image, and Image.delete()
 # refuses while a display exists -- so close_image() needs this registry.
 _DISPLAYS = {}
+
+
+def _active_image_id():
+    """Image id of GIMP's focused ("default") display, when that display is
+    one this bridge created; else None (callers fall back to first image).
+    Displays opened manually in the GUI have no API mapping back to their
+    image, so they cannot be resolved this way."""
+    try:
+        default_disp = Gimp.default_display()
+    except Exception:
+        return None
+    if default_disp is None:
+        return None
+    for image_id, disp in _DISPLAYS.items():
+        try:
+            if disp.get_id() == default_disp.get_id():
+                return image_id
+        except Exception:
+            continue
+    return None
 
 
 def show_image(img):
@@ -210,9 +248,14 @@ def _export_image(img, out_path, flatten=True):
             if ext != ".png":
                 raise RuntimeError(f"Export failed for {out_path}")
             pdb = Gimp.get_pdb()
-            proc = pdb.lookup_procedure("file-png-save") if pdb else None
+            proc = None
+            if pdb:
+                for proc_name in ("file-png-export", "file-png-save"):
+                    proc = pdb.lookup_procedure(proc_name)
+                    if proc:
+                        break
             if not proc:
-                raise RuntimeError("file_save and file-png-save both unavailable")
+                raise RuntimeError("file_save and file-png-export both unavailable")
             cfg = proc.create_config()
             cfg.set_property("run-mode", Gimp.RunMode.NONINTERACTIVE)
             cfg.set_property("image", work)
@@ -227,9 +270,125 @@ def _export_image(img, out_path, flatten=True):
             cfg.set_property("save-transparent-pixels", True)
             result = proc.run(cfg)
             if result.index(0) != Gimp.PDBStatusType.SUCCESS:
-                raise RuntimeError(f"file-png-save failed: {result.index(0)}")
+                raise RuntimeError(f"PNG export procedure failed: {result.index(0)}")
     finally:
         work.delete()
+
+
+def _lin2srgb(c):
+    c = min(1.0, max(0.0, c))
+    return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1 / 2.4)) - 0.055
+
+
+def _rgba_hex(rgba):
+    r, g, b = (_lin2srgb(v) for v in rgba[:3])
+    return "#%02x%02x%02x" % tuple(int(round(v * 255)) for v in (r, g, b))
+
+
+def _flattened_copy(img):
+    dup = img.duplicate()
+    if dup.get_layers():
+        dup.flatten()
+    return dup
+
+
+def _analyse_image(payload):
+    img = get_image(payload.get("image_id"))
+    grid = max(1, min(64, int(payload.get("grid") or 16)))
+    w, h = img.get_width(), img.get_height()
+    dup = _flattened_copy(img)
+    sum_r = sum_g = sum_b = lum_sum = 0.0
+    lum_min, lum_max = 1.0, 0.0
+    buckets = {}
+    rows = []
+    try:
+        layer = dup.get_layers()[0]
+        for gy in range(grid):
+            row = []
+            y = min(h - 1, int((gy + 0.5) * h / grid))
+            for gx in range(grid):
+                x = min(w - 1, int((gx + 0.5) * w / grid))
+                rgba = layer.get_pixel(x, y).get_rgba()
+                r, g, b, _a = rgba
+                sum_r += r
+                sum_g += g
+                sum_b += b
+                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                lum_sum += lum
+                lum_min = min(lum_min, lum)
+                lum_max = max(lum_max, lum)
+                key = (round(r * 15), round(g * 15), round(b * 15))
+                bk = buckets.setdefault(key, [0, 0.0, 0.0, 0.0])
+                bk[0] += 1
+                bk[1] += r
+                bk[2] += g
+                bk[3] += b
+                if grid <= 16:
+                    row.append(_rgba_hex(rgba))
+            if grid <= 16:
+                rows.append(row)
+    finally:
+        dup.delete()
+    count = grid * grid
+    dom = max(buckets.values(), key=lambda bk: bk[0])
+    selection = None
+    try:
+        ok, non_empty, x1, y1, x2, y2 = Gimp.Selection.bounds(img)
+        if ok:
+            selection = {"non_empty": bool(non_empty), "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                         "width": x2 - x1, "height": y2 - y1}
+    except Exception:
+        selection = None
+    return {"status": "ok", "result": {
+        "image": image_info(img),
+        "active_image_id": _active_image_id(),
+        "selection": selection,
+        "average_color": _rgba_hex((sum_r / count, sum_g / count, sum_b / count, 1.0)),
+        "dominant_color": _rgba_hex((dom[1] / dom[0], dom[2] / dom[0], dom[3] / dom[0], 1.0)),
+        "luminance": {"min": round(lum_min, 4), "mean": round(lum_sum / count, 4), "max": round(lum_max, 4)},
+        "samples": count,
+        "sample_grid": rows if grid <= 16 else None,
+    }}
+
+
+def _sample_pixel(payload):
+    img = get_image(payload.get("image_id"))
+    x, y = int(payload.get("x")), int(payload.get("y"))
+    if not (0 <= x < img.get_width() and 0 <= y < img.get_height()):
+        raise ValueError(f"pixel ({x}, {y}) outside image {img.get_width()}x{img.get_height()}")
+    dup = _flattened_copy(img)
+    try:
+        rgba = dup.get_layers()[0].get_pixel(x, y).get_rgba()
+    finally:
+        dup.delete()
+    return {"status": "ok", "result": {
+        "x": x, "y": y, "hex": _rgba_hex(rgba),
+        "rgba_linear": [round(v, 4) for v in rgba],
+    }}
+
+
+def _export_layer(payload):
+    out_path = payload.get("path") or ""
+    if not out_path:
+        return {"status": "error", "error": "export_layer requires 'path'"}
+    img = get_image(payload.get("image_id"))
+    layer = get_layer(img, payload.get("layer_id"))
+    name = layer.get_name()
+    temp = Gimp.Image.new(layer.get_width(), layer.get_height(), Gimp.ImageBaseType.RGB)
+    try:
+        # new_from_drawable (not layer.copy()): a copy stays attached to its
+        # source image and insert_layer into another image returns False.
+        copy = Gimp.Layer.new_from_drawable(layer, temp)
+        if not temp.insert_layer(copy, None, 0):
+            raise RuntimeError(f"Could not insert layer {layer.get_id()} into temp image for export")
+        copy.set_offsets(0, 0)
+        _export_image(temp, out_path, flatten=True)
+    finally:
+        temp.delete()
+    return {"status": "ok", "path": out_path, "image_id": img.get_id(),
+            "layer_id": layer.get_id(), "layer_name": name,
+            "width": layer.get_width(), "height": layer.get_height(),
+            "size_bytes": os.path.getsize(out_path)}
 
 
 def _export_preview(payload):
@@ -238,26 +397,42 @@ def _export_preview(payload):
         tempfile.gettempdir(), f"gimp_mcp_preview_{os.getpid()}_{id(img)}.png"
     )
     max_dim = payload.get("max_dimension")
+    region = payload.get("region")
+    exp_w, exp_h = img.get_width(), img.get_height()
     work = None
     try:
         src = img
-        if max_dim and max(img.get_width(), img.get_height()) > int(max_dim):
+        if region:
             work = img.duplicate()
-            scale = int(max_dim) / max(img.get_width(), img.get_height())
-            work.scale(max(1, int(img.get_width() * scale)), max(1, int(img.get_height() * scale)))
+            if work.get_layers():
+                work.flatten()
+            rw, rh = int(region["width"]), int(region["height"])
+            if not work.crop(rw, rh, int(region["x"]), int(region["y"])):
+                raise RuntimeError(f"Region crop failed: {region}")
             src = work
+            exp_w, exp_h = rw, rh
+        if max_dim and max(exp_w, exp_h) > int(max_dim):
+            if work is None:
+                work = img.duplicate()
+                src = work
+            scale = int(max_dim) / max(exp_w, exp_h)
+            src.scale(max(1, int(exp_w * scale)), max(1, int(exp_h * scale)))
+            exp_w, exp_h = src.get_width(), src.get_height()
         _export_image(src, out_path, flatten=True)
     finally:
         if work is not None:
             work.delete()
-    return {
+    resp = {
         "status": "ok",
         "path": out_path,
-        "width": img.get_width(),
-        "height": img.get_height(),
+        "width": exp_w,
+        "height": exp_h,
         "image_id": img.get_id(),
         "size_bytes": os.path.getsize(out_path),
     }
+    if region:
+        resp["region"] = region
+    return resp
 
 
 # --- command dispatch --------------------------------------------------------
@@ -273,6 +448,7 @@ def _execute_command(payload):
             "version": BRIDGE_VERSION,
             "protocol": PROTOCOL,
             "images_open": len(Gimp.get_images() or []),
+            "active_image_id": _active_image_id(),
         }
 
     if cmd_type == "exec_python":
@@ -326,6 +502,15 @@ def _execute_command(payload):
             "image_id": img.get_id(),
             "size_bytes": os.path.getsize(out_path),
         }
+
+    if cmd_type == "export_layer":
+        return _export_layer(payload)
+
+    if cmd_type == "analyse_image":
+        return _analyse_image(payload)
+
+    if cmd_type == "sample_pixel":
+        return _sample_pixel(payload)
 
     return {"status": "error", "error": f"Unknown command: {cmd_type}"}
 

@@ -52,7 +52,7 @@ class FakeBridge(threading.Thread):
                 payload = json.loads(_recv_exact(conn, length))
                 self.last_payload = payload
                 if payload.get("type") == "ping":
-                    resp = {"status": "ok", "version": "2.0", "protocol": 1, "images_open": 1}
+                    resp = {"status": "ok", "version": "2.1", "protocol": 1, "images_open": 1}
                 elif payload.get("type") == "export_preview":
                     resp = {"status": "ok", "path": self.preview_path,
                             "size_bytes": len(PNG_1X1), "image_id": 1}
@@ -83,7 +83,7 @@ class TestServer(unittest.TestCase):
     def test_ping(self):
         res = json.loads(srv.gimp_ping())
         self.assertEqual(res["status"], "ok")
-        self.assertEqual(res["version"], "2.0")
+        self.assertEqual(res["version"], "2.1")
 
     def test_large_request_and_response(self):
         res = srv.send_to_gimp({"type": "exec_python", "code": "big-result " + "x" * 200_000})
@@ -117,6 +117,35 @@ class TestServer(unittest.TestCase):
         code = self.bridge.last_payload["code"]
         self.assertIn("context_set_opacity(100.0)", code)
         self.assertIn("context_set_brush_size(3.0)", code)
+
+    def test_analyse_and_sample_payloads(self):
+        srv.analyse_image(grid=8)
+        self.assertEqual(self.bridge.last_payload["type"], "analyse_image")
+        self.assertEqual(self.bridge.last_payload["grid"], 8)
+        srv.sample_pixel(5, 6, image_id=3)
+        self.assertEqual(self.bridge.last_payload["type"], "sample_pixel")
+        self.assertEqual((self.bridge.last_payload["x"], self.bridge.last_payload["y"]), (5, 6))
+        self.assertEqual(self.bridge.last_payload["image_id"], 3)
+        with self.assertRaises(ValueError):
+            srv.analyse_image(grid=0)
+
+    def test_inspect_region_payload(self):
+        content = srv.inspect_region(10, 20, 100, 80, image_id=2)
+        self.assertEqual(content[0].type, "image")
+        region = self.bridge.last_payload["region"]
+        self.assertEqual(region, {"x": 10, "y": 20, "width": 100, "height": 80})
+
+    def test_layer_mode_and_adjustment_validation(self):
+        srv.set_layer_properties(1, 2, mode="multiply")
+        self.assertIn("MULTIPLY", self.bridge.last_payload["code"])
+        with self.assertRaises(ValueError):
+            srv.set_layer_properties(1, 2, mode="bogus")
+        with self.assertRaises(ValueError):
+            srv.apply_adjustment()
+        with self.assertRaises(ValueError):
+            srv.apply_adjustment(brightness=500)
+        srv.apply_adjustment(desaturate="luma")
+        self.assertIn("getattr(Gimp.DesaturateMode, 'LUMA')", self.bridge.last_payload["code"])
 
     def test_inspect_canvas_returns_image(self):
         content = srv.inspect_canvas()
