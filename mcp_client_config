@@ -8,10 +8,11 @@
         "GIMP_MCP_PORT": "9877",
         "GIMP_MCP_TIMEOUT": "120",
         "GIMP_MCP_AUTOSTART": "1",
-        "GIMP_MCP_MODE": "auto",
+        "GIMP_MCP_MODE": "headless",
         "KRITA_MCP_PORT": "9878",
         "KRITA_MCP_AUTOSTART": "1",
-        "KRITA_MCP_MODE": "auto"
+        "KRITA_MCP_MODE": "headless",
+        "KRITAGIMP_RENDER_MODE": "raster"
       }
     }
   }

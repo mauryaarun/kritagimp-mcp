@@ -77,19 +77,25 @@ workflows.
 
 ### Display modes: GUI or headless, per app
 
-Set `GIMP_MCP_MODE` / `KRITA_MCP_MODE` to `auto` (default), `gui`, or
-`headless` (aliases: `display`→gui, `console`/`batch`→headless). Modes
+Set `GIMP_MCP_MODE` / `KRITA_MCP_MODE` to `headless` (default), `gui`,
+or `auto` (aliases: `display`→gui, `console`/`batch`→headless). Modes
 apply when the server *autostarts* the app; check the effective state
 any time with the `backends_status` tool.
 
 | Mode | GIMP | Krita |
 |---|---|---|
+| `headless` (default) | True console mode (`gimp -i`, no display at all; displays are best-effort) | Private Xvfb — no window on your display (Krita's offscreen platform crashes on 5.3, so it still needs a virtual display) |
+| `gui` | Always GUI (on `$DISPLAY`, else private Xvfb) | Always GUI (same fallback) |
 | `auto` | GUI on `$DISPLAY` if set, else private Xvfb | GUI on `$DISPLAY` if set, else private Xvfb |
-| `gui` | Always GUI (same fallback as auto) | Always GUI (same fallback as auto) |
-| `headless` | True console mode (`gimp -i`, no display at all; displays are best-effort) | Private Xvfb — no window on your display (Krita's offscreen platform crashes on 5.3, so it still needs a virtual display) |
 
 Headless is ideal for batch/agent runs (no window theft, works over
 SSH); GUI mode lets you watch and take over the session yourself.
+**Defaults:** unless you specify otherwise (env vars above, or in your
+prompt — e.g. “open it in the GUI”, “flat vector shapes”), the server
+runs **headless** and the assistant paints in **raster** style first
+(brush strokes via `paint_strokes` / `krita_paint_strokes`). Both
+options always remain available: vector/shape work uses the `fill_*`
+tools, GUI work uses `*_MCP_MODE=gui|auto`.
 
 ### Creating an image (the normal flow)
 
@@ -264,12 +270,15 @@ Server-side environment variables (set in your MCP client's `env` block):
 | `GIMP_MCP_AUTOSTART` | `1` | Launch GIMP on first tool call if no bridge is listening |
 | `GIMP_MCP_AUTOSTART_TIMEOUT` | `60` | Seconds to wait for autostarted GIMP to listen |
 | `GIMP_MCP_GIMP_BIN` | `gimp` | GIMP executable used by autostart |
-| `GIMP_MCP_MODE` | `auto` | GIMP display mode: `auto`/`gui`/`headless` |
+| `GIMP_MCP_MODE` | `headless` | GIMP display mode: `headless` (default)/`gui`/`auto` |
+| `GIMP_RENDER_MODE` | inherits `KRITAGIMP_RENDER_MODE` | GIMP render default: `raster` (default)/`vector` |
 | `KRITA_MCP_HOST` | `127.0.0.1` | Krita bridge host |
 | `KRITA_MCP_PORT` | `9878` | Krita bridge port — must match the Krita plug-in's environment |
 | `KRITA_MCP_AUTOSTART` | `1` | Launch Krita on first `krita_*` call if its bridge isn't listening |
 | `KRITA_MCP_BIN` | `krita` | Krita executable used by autostart |
-| `KRITA_MCP_MODE` | `auto` | Krita display mode: `auto`/`gui`/`headless` (headless = private Xvfb) |
+| `KRITA_MCP_MODE` | `headless` | Krita display mode: `headless` (default, = private Xvfb)/`gui`/`auto` |
+| `KRITAGIMP_RENDER_MODE` | `raster` | Global render default: `raster` (brush/pixel) or `vector` (flat shapes) |
+| `KRITA_RENDER_MODE` | inherits `KRITAGIMP_RENDER_MODE` | Krita render default override |
 
 Autostart details: GIMP uses `$DISPLAY` when set (you can watch it work),
 otherwise the server starts a private Xvfb. Autostarted processes are

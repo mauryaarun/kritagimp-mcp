@@ -12,19 +12,25 @@ listen, and retries the call. Disable per backend with
 GIMP_MCP_AUTOSTART=0 / KRITA_MCP_AUTOSTART=0. The plug-ins must be
 installed (./install.sh). See README.md.
 
-Display modes (per backend, *_MCP_MODE=auto|gui|headless):
-  - auto (default): GUI on $DISPLAY when set, else a private Xvfb.
+Display modes (per backend, *_MCP_MODE=auto|gui|headless; default headless):
+  - headless (default): GIMP runs in true console mode (gimp -i, no
+    display); Krita runs on a private Xvfb (its offscreen platform is
+    not viable on Krita 5.3) so no window appears on the user's display.
   - gui: always GUI (on $DISPLAY, or a private Xvfb when unset).
-  - headless: GIMP runs in true console mode (gimp -i, no display);
-    Krita runs on a private Xvfb (its offscreen platform is not viable
-    on Krita 5.3) so no window appears on the user's display either way.
+  - auto: GUI on $DISPLAY when set, else a private Xvfb.
+
+Render defaults: KRITAGIMP_RENDER_MODE (raster|vector, default raster),
+overridable per backend with GIMP_RENDER_MODE / KRITA_RENDER_MODE.
+Raster (brush/pixel painting) is the default for image creation;
+vector (flat shape fills) stays available via the fill_* tools.
 
 Env (GIMP): GIMP_MCP_HOST (127.0.0.1), GIMP_MCP_PORT (9877),
 GIMP_MCP_TIMEOUT (seconds, 120), GIMP_MCP_AUTOSTART (1),
 GIMP_MCP_AUTOSTART_TIMEOUT (seconds, 60), GIMP_MCP_GIMP_BIN (gimp),
-GIMP_MCP_MODE (auto).
+GIMP_MCP_MODE (headless), GIMP_RENDER_MODE (inherits KRITAGIMP_RENDER_MODE).
 Env (Krita): KRITA_MCP_HOST (127.0.0.1), KRITA_MCP_PORT (9878),
-KRITA_MCP_AUTOSTART (1), KRITA_MCP_BIN (krita), KRITA_MCP_MODE (auto).
+KRITA_MCP_AUTOSTART (1), KRITA_MCP_BIN (krita), KRITA_MCP_MODE (headless),
+KRITA_RENDER_MODE (inherits KRITAGIMP_RENDER_MODE).
 Ports must match the bridges'.
 
 Protocol: 4-byte big-endian length prefix + UTF-8 JSON, one request per
@@ -54,7 +60,8 @@ from mcp.types import ImageContent
 mcp = FastMCP(
     "kritagimp-mcp",
     instructions=(
-        "Drive the user's open GIMP 3 and/or Krita session (krita_* tools mirror the GIMP ones; backends_status reports both). Defaults resolve to the active "
+        "Drive the user's open GIMP 3 and/or Krita session (krita_* tools mirror the GIMP ones; backends_status reports both). "
+        "Defaults: headless display and raster rendering — prefer brush strokes (paint_strokes / krita_paint_strokes) for imagery unless the user asks for vector/flat shapes (fill_* tools) or a visible GUI; both options remain available. Defaults resolve to the active "
         "(focused) image and the selected layer when image_id/layer_id are "
         "omitted. Call list_images to see open images and ids, analyse_image "
         "to measure colours/selection, and inspect_canvas/inspect_region to "
@@ -92,9 +99,13 @@ def _env_bool(name, default=True):
 
 
 def _normalize_mode(value):
-    """Normalize a *_MCP_MODE value to auto|gui|headless (invalid -> auto)."""
+    """Normalize a *_MCP_MODE value to auto|gui|headless.
+
+    Unset or invalid values fall back to the default: headless.
+    Explicit auto/gui remain available when the user asks for a GUI.
+    """
     if value is None:
-        return "auto"
+        return "headless"
     v = str(value).strip().lower()
     aliases = {
         "auto": "auto", "gui": "gui", "display": "gui",
@@ -102,14 +113,29 @@ def _normalize_mode(value):
     }
     if v in aliases:
         return aliases[v]
-    log.warning("invalid MCP mode %r, falling back to auto", value)
-    return "auto"
+    log.warning("invalid MCP mode %r, falling back to headless (default)", value)
+    return "headless"
+
+
+def _normalize_render_mode(value):
+    """Normalize a render-mode value to raster|vector (invalid -> raster, the default)."""
+    if value is None:
+        return "raster"
+    v = str(value).strip().lower()
+    aliases = {
+        "raster": "raster", "pixel": "raster", "brush": "raster",
+        "vector": "vector", "flat": "vector", "shape": "vector", "shapes": "vector",
+    }
+    if v in aliases:
+        return aliases[v]
+    log.warning("invalid render mode %r, falling back to raster (default)", value)
+    return "raster"
 
 
 AUTOSTART = _env_bool("GIMP_MCP_AUTOSTART", default=True)
 AUTOSTART_TIMEOUT = float(os.environ.get("GIMP_MCP_AUTOSTART_TIMEOUT", "60"))
 GIMP_BIN = os.environ.get("GIMP_MCP_GIMP_BIN", "gimp")
-GIMP_MODE = _normalize_mode(os.environ.get("GIMP_MCP_MODE", "auto"))
+GIMP_MODE = _normalize_mode(os.environ.get("GIMP_MCP_MODE"))
 _AUTOSTART_PIDFILE = "/tmp/gimp_mcp_autostart.json"
 _autostart_lock = threading.Lock()
 _autostart_proc = None
@@ -118,7 +144,17 @@ KRITA_HOST = os.environ.get("KRITA_MCP_HOST", "127.0.0.1")
 KRITA_PORT = int(os.environ.get("KRITA_MCP_PORT", "9878"))
 KRITA_AUTOSTART = _env_bool("KRITA_MCP_AUTOSTART", default=True)
 KRITA_BIN = os.environ.get("KRITA_MCP_BIN", "krita")
-KRITA_MODE = _normalize_mode(os.environ.get("KRITA_MCP_MODE", "auto"))
+KRITA_MODE = _normalize_mode(os.environ.get("KRITA_MCP_MODE"))
+
+# Render defaults: raster (brush/pixel painting) unless explicitly set to
+# vector. Per-backend env wins over the global KRITAGIMP_RENDER_MODE.
+DEFAULT_RENDER_MODE = _normalize_render_mode(os.environ.get("KRITAGIMP_RENDER_MODE"))
+GIMP_RENDER_MODE = _normalize_render_mode(
+    os.environ.get("GIMP_RENDER_MODE", DEFAULT_RENDER_MODE)
+)
+KRITA_RENDER_MODE = _normalize_render_mode(
+    os.environ.get("KRITA_RENDER_MODE", DEFAULT_RENDER_MODE)
+)
 _KRITA_PIDFILE = "/tmp/krita_mcp_autostart.json"
 _krita_autostart_proc = None
 
@@ -536,9 +572,9 @@ def backends_status() -> str:
     and the last autostarted pid/mode/display from the pidfiles.
     """
     out = {}
-    for backend, label, host, port, mode, pidfile, pid_key in (
-        ("gimp", "GIMP", GIMP_HOST, GIMP_PORT, GIMP_MODE, _AUTOSTART_PIDFILE, "gimp_pid"),
-        ("krita", "Krita", KRITA_HOST, KRITA_PORT, KRITA_MODE, _KRITA_PIDFILE, "krita_pid"),
+    for backend, label, host, port, mode, pidfile, pid_key, render_default in (
+        ("gimp", "GIMP", GIMP_HOST, GIMP_PORT, GIMP_MODE, _AUTOSTART_PIDFILE, "gimp_pid", GIMP_RENDER_MODE),
+        ("krita", "Krita", KRITA_HOST, KRITA_PORT, KRITA_MODE, _KRITA_PIDFILE, "krita_pid", KRITA_RENDER_MODE),
     ):
         recorded = _read_pidfile(pidfile) or {}
         out[backend] = {
@@ -547,6 +583,7 @@ def backends_status() -> str:
             "port": port,
             "configured_mode": mode,
             "effective_mode": _effective_mode(mode),
+            "render_mode_default": render_default,
             "port_open": _bridge_port_open(host, port),
             "autostart_pid": recorded.get(pid_key),
             "recorded_mode": recorded.get("mode"),

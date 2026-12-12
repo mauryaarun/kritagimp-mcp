@@ -220,8 +220,12 @@ class TestServer(unittest.TestCase):
     def test_mode_normalization_and_backends_status(self):
         self.assertEqual(srv._normalize_mode("console"), "headless")
         self.assertEqual(srv._normalize_mode("display"), "gui")
-        self.assertEqual(srv._normalize_mode("bogus"), "auto")
-        self.assertEqual(srv._normalize_mode(None), "auto")
+        self.assertEqual(srv._normalize_mode("bogus"), "headless")
+        self.assertEqual(srv._normalize_mode(None), "headless")
+        self.assertEqual(srv._normalize_render_mode("pixel"), "raster")
+        self.assertEqual(srv._normalize_render_mode("flat"), "vector")
+        self.assertEqual(srv._normalize_render_mode(None), "raster")
+        self.assertEqual(srv._normalize_render_mode("bogus"), "raster")
         old = (srv.GIMP_PORT, srv.KRITA_PORT)
         srv.GIMP_PORT = srv.KRITA_PORT = self._dead_port()
         try:
@@ -234,6 +238,7 @@ class TestServer(unittest.TestCase):
             self.assertFalse(b["port_open"])
             self.assertIn(b["configured_mode"], ("auto", "gui", "headless"))
             self.assertIn(b["effective_mode"], ("gui", "headless"))
+            self.assertIn(b["render_mode_default"], ("raster", "vector"))
 
     def test_launch_gimp_headless_args(self):
         captured = {}
