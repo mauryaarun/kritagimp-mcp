@@ -85,6 +85,34 @@ def b_animal(s):
     kind = s["animal"]
     p = [G("Sky", 0, 0, W, 440, s["sky0"], s["sky1"]),
          R("Ground", 0, 430, W, 170, s["ground"])]
+    if kind == "elephant":
+        for i, hh in enumerate([150, 200, 170, 220, 185, 210]):
+            bx = 40 + i * 135
+            p.append(P("FarPines", [(bx-38,430),(bx+38,430),(bx,430-hh)], "#2f6b4f" if i % 2 else "#35795a"))
+        p += tree_prims(95, 520, 0.85, "#2f7d46")
+        p += tree_prims(705, 525, 0.8, "#357a42")
+        p.append(L("Tail", [(233,283),(203,337),(199,390)], "#7c828c", 17))
+        p.append(E("Tail", 188, 392, 20, 31, "#4a4f57"))
+        p.append(R("Legs", 277, 393, 43, 133, "#7c828c"))
+        p.append(R("Legs", 485, 393, 43, 133, "#7c828c"))
+        p.append(E("Legs", 265, 517, 68, 27, "#767c86"))
+        p.append(E("Legs", 475, 517, 68, 27, "#767c86"))
+        for tx in (490, 508, 526):
+            p.append(E("Legs", tx, 529, 13, 10, "#e8e2d4"))
+        p.append(E("Body", 220, 227, 363, 210, s["body"]))
+        p.append(E("Body", 280, 330, 240, 100, s.get("belly", "#979da6")))
+        p.append(E("Head", 527, 180, 200, 187, s["body"]))
+        p.append(E("Ear", 541, 215, 75, 128, "#767c86"))
+        p.append(E("Ear", 559, 235, 41, 88, "#868d97"))
+        p.append(L("Trunk", [(683,277),(728,327),(725,407),(695,460)], s["body"], 40))
+        p.append(L("Trunk", [(695,460),(681,495)], s["body"], 24))
+        p.append(E("Trunk", 668, 492, 21, 19, s["body"]))
+        p.append(E("Trunk", 687, 496, 19, 16, s["body"]))
+        p.append(P("Tusks", [(659,341),(675,345),(688,395),(672,399)], "#efe7d6"))
+        p.append(P("Tusks", [(679,350),(695,355),(709,419),(695,427),(681,383)], "#f7f3e8"))
+        p.append(E("Eye", 625, 245, 21, 25, "#222222"))
+        p.append(E("Eye", 631, 249, 7, 7, "#ffffff"))
+        return p
     body_c, belly_c, ear_c, accent = s["body"], s.get("belly", s["body"]), s.get("ear", s["body"]), s.get("accent", s["body"])
     tail = s.get("tail", "curve")
     if tail == "curve":
@@ -411,6 +439,7 @@ _ANIMAL_PRESETS = {
     "fish": {"body": "#f2994a", "accent": "#d96c2c"},
     "goldfish": {"body": "#f2994a", "accent": "#d96c2c"},
     "owl": {"body": "#8a6242", "accent": "#5d4230"},
+    "elephant": {"body": "#8a8f98", "belly": "#979da6", "ear": "#767c86", "accent": "#6f757f"},
 }
 
 
