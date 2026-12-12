@@ -30,15 +30,15 @@ try:
     # Krita 5.3 here is PyQt5-based (as ai_diffusion assumes); prefer the
     # binding matching the Krita Extension base class to avoid sip type
     # clashes when defining pyqtSignal on the extension.
-    from PyQt5.QtCore import QByteArray, QObject, QTimer, Qt, pyqtSignal
-    from PyQt5.QtGui import QColor, QImage, QPainter
+    from PyQt5.QtCore import QByteArray, QObject, QPoint, QPointF, QRectF, QTimer, Qt, pyqtSignal
+    from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath
 except ImportError:
-    from PyQt6.QtCore import QByteArray, QObject, QTimer, Qt, pyqtSignal
-    from PyQt6.QtGui import QColor, QImage, QPainter
+    from PyQt6.QtCore import QByteArray, QObject, QPoint, QPointF, QRectF, QTimer, Qt, pyqtSignal
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath
 
 HOST = os.environ.get("KRITA_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KRITA_MCP_PORT", "9878"))
-BRIDGE_VERSION = "1.1"
+BRIDGE_VERSION = "1.2"
 PROTOCOL = 1
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct(">I")
@@ -232,20 +232,56 @@ def _store_pixels(doc, node, ba, w, h):
     _safe(lambda: node.update())
 
 
-def _stamp(ba, w, h, cx, cy, radius, px):
+def _hash01(x, y):
+    v = math.sin(x * 12.9898 + y * 78.233) * 43758.5453
+    return v - math.floor(v)
+
+
+def _brush_alpha(kind, dx, dy, radius, ax, ay, cx, cy):
+    d = math.hypot(dx, dy) / radius if radius > 0 else 0.0
+    if d > 1.0:
+        return 0.0
+    if kind == "flat":
+        return 1.0
+    if kind == "chalk":
+        return (1.0 - d * 0.35) * (0.45 + 0.55 * _hash01(ax, ay))
+    if kind == "splatter":
+        density = (1.0 - d) * 1.5
+        return 1.0 if _hash01(ax + int(cx) * 3, ay + int(cy) * 5) < density else 0.0
+    # "round": soft-edged dab
+    return max(0.0, 1.0 - d) ** 0.7
+
+
+def _stamp(ba, w, h, cx, cy, radius, px, brush="round", opacity=1.0):
     x0, x1 = max(0, int(cx - radius)), min(w - 1, int(cx + radius))
     y0, y1 = max(0, int(cy - radius)), min(h - 1, int(cy + radius))
-    r2 = radius * radius
+    src_a_scale = opacity * (px[3] / 255.0)
     for y in range(y0, y1 + 1):
         base = y * w * 4
         for x in range(x0, x1 + 1):
-            if (x - cx) ** 2 + (y - cy) ** 2 <= r2:
-                off = base + x * 4
+            sa = _brush_alpha(brush, x - cx, y - cy, radius, x, y, cx, cy) * src_a_scale
+            if sa <= 0:
+                continue
+            off = base + x * 4
+            if sa >= 0.999:
                 ba[off:off + 4] = px
+            else:
+                for i in range(3):
+                    ba[off + i] = int(px[i] * sa + ba[off + i] * (1.0 - sa))
+                ba[off + 3] = int(255 * sa + ba[off + 3] * (1.0 - sa))
 
 
-def paint_polyline(doc, node, pts, color_hex, size=5.0):
-    """Paint a polyline of `pts` [(x, y), ...] with round stamps."""
+BRUSH_PATTERNS = ("round", "flat", "chalk", "splatter")
+
+
+def paint_polyline(doc, node, pts, color_hex, size=5.0, brush="round", opacity=1.0):
+    """Paint a polyline with a simulated brush dab.
+
+    brush: "round" (soft-edged), "flat" (hard disc), "chalk" (grainy),
+    or "splatter" (speckled). opacity scales dab alpha (0..1).
+    """
+    if brush not in BRUSH_PATTERNS:
+        raise ValueError(f"brush must be one of {BRUSH_PATTERNS}, got {brush!r}")
     ba, w, h = _load_pixels(doc, node)
     px = _parse_hex(color_hex)
     radius = max(0.5, float(size) / 2.0)
@@ -255,9 +291,9 @@ def paint_polyline(doc, node, pts, color_hex, size=5.0):
         n = max(1, int(dist / step))
         for i in range(n + 1):
             t = i / n
-            _stamp(ba, w, h, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius, px)
+            _stamp(ba, w, h, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius, px, brush, float(opacity))
     if len(pts) == 1:
-        _stamp(ba, w, h, pts[0][0], pts[0][1], radius, px)
+        _stamp(ba, w, h, pts[0][0], pts[0][1], radius, px, brush, float(opacity))
     _store_pixels(doc, node, ba, w, h)
 
 
@@ -511,6 +547,113 @@ def _sample_pixel(payload):
     }}
 
 
+def _list_brush_presets(payload):
+    inst = Krita.instance()
+    names = []
+    try:
+        res = inst.resources("preset")
+        if isinstance(res, dict):
+            names = sorted(res.keys())
+    except Exception:
+        names = []
+    current = None
+    try:
+        view = inst.activeWindow().activeView()
+        preset = view.currentBrushPreset() if view else None
+        current = preset.name() if preset is not None else None
+    except Exception:
+        current = None
+    return {"status": "ok", "result": {"presets": names, "count": len(names), "current": current}}
+
+
+def _set_brush_preset(payload):
+    name = payload.get("name") or ""
+    inst = Krita.instance()
+    try:
+        res = inst.resources("preset") or {}
+    except Exception:
+        res = {}
+    if not isinstance(res, dict) or name not in res:
+        return {"status": "error",
+                "error": f"Unknown brush preset {name!r}; call krita_list_brush_presets for valid names"}
+    window = inst.activeWindow()
+    view = window.activeView() if window else None
+    if view is None:
+        return {"status": "error", "error": "No active Krita view to set the brush preset on"}
+    view.setCurrentBrushPreset(res[name])
+    current = None
+    try:
+        current = view.currentBrushPreset().name()
+    except Exception:
+        current = None
+    return {"status": "ok", "result": {"current": current, "requested": name}}
+
+
+def _animated_nodes(doc):
+    return [n for n in _walk_nodes(doc.rootNode()) if _safe(lambda: n.animated(), False)]
+
+
+def _import_animation_frames(payload):
+    doc = get_document(payload.get("document"))
+    paths = payload.get("paths") or []
+    if not paths:
+        return {"status": "error", "error": "import_animation_frames requires 'paths'"}
+    ok = doc.importAnimation(
+        list(paths), int(payload.get("first_frame", 0)), int(payload.get("step", 1))
+    )
+    if not ok:
+        raise RuntimeError(f"importAnimation failed for {len(paths)} files")
+    nodes = _animated_nodes(doc)
+    node = nodes[0] if nodes else _safe(lambda: doc.activeNode())
+    start, end = int(doc.playBackStartTime()), int(doc.playBackEndTime())
+    frames = [t for t in range(start, end + 1) if node is not None and node.hasKeyframeAtTime(t)]
+    return {"status": "ok", "result": {
+        "document": doc.name(), "image_id": doc.name(),
+        "animated_layer": node.name() if node is not None else None,
+        "keyframe_times": frames, "fps": doc.framesPerSecond(),
+        "playback": [start, end],
+    }}
+
+
+def _export_animation_frames(payload):
+    doc = get_document(payload.get("document"))
+    out_dir = payload.get("output_dir") or ""
+    if not out_dir:
+        return {"status": "error", "error": "export_animation_frames requires 'output_dir'"}
+    os.makedirs(out_dir, exist_ok=True)
+    first = int(payload.get("first_frame") or 0)
+    last_arg = payload.get("last_frame")
+    if last_arg is not None:
+        last = int(last_arg)
+    else:
+        # Playback end can be in centiseconds after importAnimation;
+        # default to the last actual keyframe time instead.
+        start_t = int(doc.playBackStartTime())
+        end_t = int(doc.playBackEndTime())
+        key_times = [
+            t for n in _animated_nodes(doc)
+            for t in range(start_t, end_t + 1) if n.hasKeyframeAtTime(t)
+        ]
+        last = max(key_times) if key_times else end_t
+    current = _safe(lambda: doc.currentTime(), first)
+    paths = []
+    try:
+        for t in range(first, last + 1):
+            doc.setCurrentTime(t)
+            doc.refreshProjection()
+            img = _qimage_from_projection(doc, 0, 0, doc.width(), doc.height())
+            p = os.path.join(out_dir, f"frame_{t:04d}.png")
+            _save_qimage(img, p)
+            paths.append(p)
+    finally:
+        _safe(lambda: doc.setCurrentTime(current))
+    return {"status": "ok", "result": {
+        "document": doc.name(), "image_id": doc.name(),
+        "output_dir": out_dir, "frames": paths, "count": len(paths),
+        "fps": doc.framesPerSecond(), "first_frame": first, "last_frame": last,
+    }}
+
+
 # --- command dispatch --------------------------------------------------------
 
 def _execute_command(payload):
@@ -536,6 +679,10 @@ def _execute_command(payload):
             "QColor": QColor,
             "QImage": QImage,
             "QByteArray": QByteArray,
+            "QPoint": QPoint,
+            "QPointF": QPointF,
+            "QRectF": QRectF,
+            "QPainterPath": QPainterPath,
             "Qt": Qt,
             "math": math,
             "json": json,
@@ -591,6 +738,18 @@ def _execute_command(payload):
 
     if cmd_type == "sample_pixel":
         return _sample_pixel(payload)
+
+    if cmd_type == "list_brush_presets":
+        return _list_brush_presets(payload)
+
+    if cmd_type == "set_brush_preset":
+        return _set_brush_preset(payload)
+
+    if cmd_type == "import_animation_frames":
+        return _import_animation_frames(payload)
+
+    if cmd_type == "export_animation_frames":
+        return _export_animation_frames(payload)
 
     return {"status": "error", "error": f"Unknown command: {cmd_type}"}
 

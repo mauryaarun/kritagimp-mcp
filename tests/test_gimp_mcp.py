@@ -276,6 +276,40 @@ class TestServer(unittest.TestCase):
         self.assertEqual(captured["kwargs"].get("display_mode"), "headless")
         self.assertTrue(captured["kwargs"].get("headless_needs_display"))
 
+    def test_gimp_paint_strokes_payload(self):
+        srv.paint_strokes([[1, 2], [30, 40], [60, 20]], "#ff0000", brush_size=7,
+                          brush_name="2. Block 01", hardness=0.5, opacity=80)
+        code = self.bridge.last_payload["code"]
+        self.assertIn("get_by_name('2. Block 01')", code)
+        self.assertIn("context_set_brush_hardness(0.5)", code)
+        self.assertIn("paintbrush_default(layer, [1.0, 2.0, 30.0, 40.0, 60.0, 20.0])", code)
+        with self.assertRaises(ValueError):
+            srv.paint_strokes([[1, 2]])
+        with self.assertRaises(ValueError):
+            srv.paint_strokes([[1, 2], [3, 4]], hardness=2.0)
+
+    def test_krita_brush_and_animation_payloads(self):
+        old_port, old_auto = srv.KRITA_PORT, srv.KRITA_AUTOSTART
+        srv.KRITA_PORT, srv.KRITA_AUTOSTART = srv.GIMP_PORT, False
+        try:
+            srv.krita_paint_strokes([[1, 2], [30, 40]], "#00ff00", brush_size=9,
+                                    brush="chalk", opacity=60)
+            code = self.bridge.last_payload["code"]
+            self.assertIn("paint_polyline", code)
+            self.assertIn("'chalk'", code)
+            with self.assertRaises(ValueError):
+                srv.krita_paint_strokes([[1, 2], [3, 4]], brush="bogus")
+            srv.krita_create_animation(320, 240, fps=12, frame_count=24, name="Anim")
+            code = self.bridge.last_payload["code"]
+            self.assertIn("setFramesPerSecond(12)", code)
+            self.assertIn("enableAnimation()", code)
+            srv.krita_export_frames("/tmp/krita_frames_test", document="Anim")
+            self.assertEqual(self.bridge.last_payload["type"], "export_animation_frames")
+            with self.assertRaises(ValueError):
+                srv.krita_import_frames(["/nonexistent/frame.png"])
+        finally:
+            srv.KRITA_PORT, srv.KRITA_AUTOSTART = old_port, old_auto
+
     def test_inspect_canvas_returns_image(self):
         content = srv.inspect_canvas()
         self.assertEqual(len(content), 1)

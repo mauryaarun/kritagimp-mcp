@@ -33,6 +33,7 @@ connection (implemented in bridges/gimp/ and bridges/krita/).
 import base64
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -848,12 +849,15 @@ def draw_line(
     image_id: int = None,
     layer_id: int = None,
     layer_name: str = "Drawing",
+    brush_name: str = None,
 ) -> str:
     """
-    Paint a straight line with the default brush.
+    Paint a straight line with a brush.
 
     Draws on `layer_id` if given (coordinates are then relative to that
     layer's top-left), otherwise on a new transparent layer `layer_name`.
+    `brush_name` selects a GIMP brush by name (e.g. "2. Block 01");
+    unknown names fall back to the current brush (see `brush_used`).
     """
     if not 0 < float(brush_size) <= 1000:
         raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
@@ -863,13 +867,84 @@ def draw_line(
         + _fill(
             """
 Gimp.context_set_foreground(Gegl.Color.new(__COLOR__))
+if __BRUSH__:
+    _brush = Gimp.Brush.get_by_name(__BRUSH__)
+    if _brush is not None:
+        Gimp.context_set_brush(_brush)
 Gimp.context_set_brush_size(__SIZE__)
 Gimp.paintbrush_default(layer, [float(__X1__), float(__Y1__), float(__X2__), float(__Y2__)])
-result = {"image_id": img.get_id(), **layer_info(layer)}
+try:
+    _used = Gimp.context_get_brush().get_name()
+except Exception:
+    _used = __BRUSH__
+result = {"image_id": img.get_id(), **layer_info(layer), "brush_used": _used}
 """,
             COLOR=_lit(_color(color_hex)), SIZE=repr(float(brush_size)),
+            BRUSH=_lit(brush_name),
             X1=str(_coord(x1, "x1")), Y1=str(_coord(y1, "y1")),
             X2=str(_coord(x2, "x2")), Y2=str(_coord(y2, "y2")),
+        )
+    )
+    return json.dumps(_exec(code))
+
+
+@mcp.tool()
+def paint_strokes(
+    points: list,
+    color_hex: str = "#000000",
+    brush_size: float = 5.0,
+    brush_name: str = None,
+    hardness: float = None,
+    opacity: float = 100.0,
+    image_id: int = None,
+    layer_id: int = None,
+    layer_name: str = "Drawing",
+) -> str:
+    """
+    Paint a freehand polyline with GIMP's real brush engine.
+
+    `points` is a list of [x, y] pairs (at least 2). `brush_name` selects
+    a GIMP brush by name (unknown names fall back to the current brush;
+    the result reports `brush_used`). `hardness` is 0..1, `opacity` 0..100.
+    Draws on `layer_id` if given (layer-local coordinates), else on a new
+    transparent layer `layer_name`.
+    """
+    if not isinstance(points, (list, tuple)) or len(points) < 2:
+        raise ValueError("points must be a list of at least 2 [x, y] pairs")
+    flat = []
+    for p in points:
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            raise ValueError(f"each point must be an [x, y] pair, got {p!r}")
+        flat += [float(_coord(p[0], "x")), float(_coord(p[1], "y"))]
+    if not 0 < float(brush_size) <= 1000:
+        raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
+    if hardness is not None and not 0.0 <= float(hardness) <= 1.0:
+        raise ValueError(f"hardness must be 0..1, got {hardness}")
+    code = (
+        f"img = get_image({_lit(_image_id(image_id))})\n"
+        + _drawing_layer_code(layer_id, layer_name)
+        + _fill(
+            """
+Gimp.context_set_foreground(Gegl.Color.new(__COLOR__))
+Gimp.context_set_opacity(__OPACITY__)
+if __BRUSH__:
+    _brush = Gimp.Brush.get_by_name(__BRUSH__)
+    if _brush is not None:
+        Gimp.context_set_brush(_brush)
+if __HARD__ is not None:
+    Gimp.context_set_brush_hardness(__HARD__)
+Gimp.context_set_brush_size(__SIZE__)
+Gimp.paintbrush_default(layer, __PTS__)
+try:
+    _used = Gimp.context_get_brush().get_name()
+except Exception:
+    _used = __BRUSH__
+result = {"image_id": img.get_id(), **layer_info(layer), "brush_used": _used, "points": __NPOINTS__}
+""",
+            COLOR=_lit(_color(color_hex)), OPACITY=repr(_opacity(opacity)),
+            BRUSH=_lit(brush_name),
+            HARD=repr(float(hardness)) if hardness is not None else "None",
+            SIZE=repr(float(brush_size)), PTS=repr(flat), NPOINTS=str(len(points)),
         )
     )
     return json.dumps(_exec(code))
@@ -1766,6 +1841,286 @@ def krita_export_layer(path: str, document: str = None, layer_name: str = None) 
         "document": _doc_ref(document),
         "layer": _doc_ref(layer_name),
     }))
+
+
+@mcp.tool()
+def krita_paint_strokes(
+    points: list,
+    color_hex: str = "#000000",
+    brush_size: float = 5.0,
+    brush: str = "round",
+    opacity: float = 100.0,
+    document: str = None,
+    layer_name: str = None,
+    new_layer_name: str = "Drawing",
+) -> str:
+    """
+    Paint a freehand polyline in Krita with a simulated brush dab.
+
+    `points` is a list of [x, y] pairs (at least 2). `brush` is the dab
+    pattern: round (soft edge), flat (hard disc), chalk (grainy), or
+    splatter (speckled). `opacity` is 0..100. Paints on the named layer
+    if `layer_name` given, else on a new paint layer `new_layer_name`.
+    For real Krita paintop presets, see krita_list_brush_presets /
+    krita_set_brush_preset (those affect interactive painting).
+    """
+    if not isinstance(points, (list, tuple)) or len(points) < 2:
+        raise ValueError("points must be a list of at least 2 [x, y] pairs")
+    pts = []
+    for p in points:
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            raise ValueError(f"each point must be an [x, y] pair, got {p!r}")
+        pts.append((float(_coord(p[0], "x")), float(_coord(p[1], "y"))))
+    if brush not in ("round", "flat", "chalk", "splatter"):
+        raise ValueError(f"brush must be round/flat/chalk/splatter, got {brush!r}")
+    if not 0 < float(brush_size) <= 1000:
+        raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
+    if layer_name is not None:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            f"node = get_layer(doc, {_lit(_doc_ref(layer_name))})\n"
+        )
+    else:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            + _krita_new_layer_code(_lit(new_layer_name))
+        )
+    code = layer_code + _fill(
+        """
+paint_polyline(doc, node, __PTS__, __COLOR__, __SIZE__, __BRUSH__, __OPACITY__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc), "brush": __BRUSH__, "points": __NPOINTS__}
+""",
+        PTS=repr(pts), COLOR=_lit(_color(color_hex)),
+        SIZE=repr(float(brush_size)), BRUSH=_lit(brush),
+        OPACITY=repr(_opacity(opacity) / 100.0), NPOINTS=str(len(pts)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_list_brush_presets() -> str:
+    """List Krita's named paintop presets (and the current one). Names can be passed to krita_set_brush_preset."""
+    return json.dumps(_krita_call({"type": "list_brush_presets"}))
+
+
+@mcp.tool()
+def krita_set_brush_preset(name: str) -> str:
+    """Select a Krita paintop preset by name for interactive painting (see krita_list_brush_presets)."""
+    if not name or not str(name).strip():
+        raise ValueError("preset name must not be empty")
+    return json.dumps(_krita_call({"type": "set_brush_preset", "name": str(name)}))
+
+
+@mcp.tool()
+def krita_create_animation(
+    width: int,
+    height: int,
+    fps: int = 12,
+    frame_count: int = 24,
+    background_hex: str = "#ffffff",
+    name: str = "Animation",
+) -> str:
+    """
+    Create a new animated Krita document: paint layer with animation
+    enabled, frame rate set, playback range 0..frame_count-1.
+
+    Populate frames with krita_import_frames (Krita's Python API has no
+    per-frame paint/keyframe creation; importAnimation is the supported
+    path), then krita_export_frames / krita_save_image (.kra) to keep it.
+    """
+    w, h = _dim(width, "width"), _dim(height, "height")
+    fps = int(fps)
+    frame_count = int(frame_count)
+    if not 1 <= fps <= 120:
+        raise ValueError(f"fps must be 1..120, got {fps}")
+    if not 1 <= frame_count <= 10000:
+        raise ValueError(f"frame_count must be 1..10000, got {frame_count}")
+    code = _fill(
+        """
+doc = Krita.instance().createDocument(__W__, __H__, __NAME__, "RGBA", "U8", "sRGB built-in", 72.0)
+if doc is None:
+    raise RuntimeError("Krita createDocument returned None")
+show_document(doc)
+doc.setFramesPerSecond(__FPS__)
+doc.setPlayBackRange(0, __FRAMES__)
+nodes = doc.topLevelNodes()
+if nodes:
+    node = nodes[0]
+    node.setName("Animation")
+else:
+    node = doc.createNode("Animation", "paintlayer")
+    doc.rootNode().addChildNode(node, None)
+try:
+    doc.setActiveNode(node)
+except Exception:
+    pass
+node.enableAnimation()
+fill_layer(doc, node, __COLOR__)
+result = {"document_id": doc.name(), "image_id": doc.name(), "name": doc.name(), "fps": doc.framesPerSecond(), "playback": [doc.playBackStartTime(), doc.playBackEndTime()], "frames": __FRAMES__, "layer": node.name()}
+""",
+        W=str(w), H=str(h), NAME=_lit(name), FPS=str(fps),
+        FRAMES=str(frame_count), COLOR=_lit(_color(background_hex)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_import_frames(frame_paths: list, document: str = None, first_frame: int = 0, step: int = 1) -> str:
+    """
+    Import a PNG image sequence as animation frames into a document
+    (default: active), starting at `first_frame` with `step` spacing.
+    Uses Krita's Document.importAnimation; returns the animated layer
+    name and the keyframe times that landed.
+    """
+    if not isinstance(frame_paths, (list, tuple)) or not frame_paths:
+        raise ValueError("frame_paths must be a non-empty list of image files")
+    paths = [_existing_file(p, "frame_paths entry") for p in frame_paths]
+    if int(step) < 1:
+        raise ValueError(f"step must be >= 1, got {step}")
+    return json.dumps(_krita_call({
+        "type": "import_animation_frames", "paths": paths,
+        "document": _doc_ref(document),
+        "first_frame": int(first_frame), "step": int(step),
+    }))
+
+
+@mcp.tool()
+def krita_export_frames(output_dir: str, document: str = None, first_frame: int = 0, last_frame: int = None) -> str:
+    """
+    Export animation frames of a Krita document as frame_XXXX.png files
+    into `output_dir` (default range: the playback range). Returns the paths.
+    """
+    if not output_dir:
+        raise ValueError("output_dir must not be empty")
+    out_dir = os.path.abspath(output_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    return json.dumps(_krita_call({
+        "type": "export_animation_frames", "output_dir": out_dir,
+        "document": _doc_ref(document),
+        "first_frame": int(first_frame),
+        "last_frame": int(last_frame) if last_frame is not None else None,
+    }))
+
+
+@mcp.tool()
+def krita_animation_info(document: str = None) -> str:
+    """Report a Krita document's fps, playback range, current time, and per-layer keyframe times."""
+    code = _fill(
+        """
+doc = get_document(__DOC__)
+_start, _end = doc.playBackStartTime(), doc.playBackEndTime()
+_info = document_info(doc)
+_anim = []
+for _li in _info["layers"]:
+    _n = get_layer(doc, _li["name"])
+    if _n.animated():
+        _anim.append({"name": _li["name"], "keyframe_times": [t for t in range(_start, _end + 1) if _n.hasKeyframeAtTime(t)]})
+_anim.sort(key=lambda a: -len(a["keyframe_times"]))
+result = {"document": doc.name(), "image_id": doc.name(), "fps": doc.framesPerSecond(), "playback": [_start, _end], "current_time": doc.currentTime(), "animated_layers": _anim}
+""",
+        DOC=_lit(_doc_ref(document)),
+    )
+    return json.dumps(_krita_exec(code))
+
+
+@mcp.tool()
+def krita_create_bouncing_ball_animation(
+    width: int = 800,
+    height: int = 600,
+    fps: int = 12,
+    frames: int = 24,
+    ball_color: str = "#ff5533",
+    background_hex: str = "#aee2ff",
+    ground_hex: str = "#5da85f",
+    name: str = "BouncingBall",
+    save_kra: str = None,
+) -> str:
+    """
+    End-to-end animation example: render a bouncing-ball sequence in
+    Krita (temporary document repainted per frame), import it as real
+    animation frames into a new animated document, and optionally save
+    it as .kra. The animated document is left open; frame PNGs are kept
+    in a temp directory (paths returned).
+    """
+    w, h = _dim(width, "width"), _dim(height, "height")
+    fps, frames = int(fps), int(frames)
+    if not 1 <= fps <= 120:
+        raise ValueError(f"fps must be 1..120, got {fps}")
+    if not 2 <= frames <= 500:
+        raise ValueError(f"frames must be 2..500, got {frames}")
+    bg_c = _color(background_hex, "background_hex")
+    ball_c = _color(ball_color, "ball_color")
+    ground_c = _color(ground_hex, "ground_hex")
+    shadow_c = "#%02x%02x%02x" % tuple(int(int(ground_c[i:i + 2], 16) * 0.65) for i in (1, 3, 5))
+
+    tmp_name = f"{name}_frames_tmp"
+    created = json.loads(krita_create_canvas(w, h, bg_c, name=tmp_name))
+    if created.get("status") != "ok":
+        raise RuntimeError(f"temp document creation failed: {created}")
+    tmp_doc = created["result"]["name"]
+
+    frame_dir = f"/tmp/krita_anim_{os.getpid()}_{name}"
+    os.makedirs(frame_dir, exist_ok=True)
+    frame_paths = []
+    ground_y = h - 90
+    ball_r = max(12, min(w, h) // 14)
+    cx = w // 2
+    try:
+        for i in range(frames):
+            t = i / (frames - 1)
+            bounce = abs(math.sin(t * math.pi * 3))
+            cy = int(ground_y - ball_r - bounce * (h // 3))
+            shadow_w = int(ball_r * 2.6 - bounce * ball_r * 1.4)
+            code = _fill(
+                """
+doc = get_document(__DOC__)
+node = get_layer(doc, "Background")
+fill_layer(doc, node, __BG__)
+fill_rect(doc, node, 0, __GY__, __W__, __GH__, __GROUND__)
+fill_ellipse(doc, node, __SX__, __SY__, __SW__, __SH__, __SHADOW__)
+fill_ellipse(doc, node, __BX__, __BY__, __BD__, __BD__, __BALL__)
+fill_ellipse(doc, node, __HX__, __HY__, __HS__, __HS__, "#ffffff")
+result = {"frame": __I__}
+""",
+                DOC=_lit(tmp_doc), BG=_lit(bg_c), GY=str(ground_y), W=str(w),
+                GH=str(h - ground_y), GROUND=_lit(ground_c),
+                SX=str(cx - shadow_w // 2), SY=str(ground_y + ball_r // 3),
+                SW=str(shadow_w), SH=str(max(8, shadow_w // 5)), SHADOW=_lit(shadow_c),
+                BX=str(cx - ball_r), BY=str(cy - ball_r), BD=str(ball_r * 2), BALL=_lit(ball_c),
+                HX=str(cx - ball_r // 2), HY=str(cy - ball_r // 2), HS=str(ball_r), I=str(i),
+            )
+            resp = _krita_exec(code)
+            if resp.get("status") != "ok":
+                raise RuntimeError(f"frame {i} paint failed: {resp.get('error', resp)}")
+            frame_path = os.path.join(frame_dir, f"frame_{i:04d}.png")
+            saved = json.loads(krita_save_image(frame_path, document=tmp_doc))
+            if saved.get("status") != "ok":
+                raise RuntimeError(f"frame {i} save failed: {saved}")
+            frame_paths.append(frame_path)
+    finally:
+        krita_close_image(document=tmp_doc)
+
+    anim = json.loads(krita_create_animation(w, h, fps=fps, frame_count=frames,
+                                              background_hex=bg_c, name=name))
+    if anim.get("status") != "ok":
+        raise RuntimeError(f"animation document creation failed: {anim}")
+    final_doc = anim["result"]["name"]
+    imported = json.loads(krita_import_frames(frame_paths, document=final_doc))
+    if imported.get("status") != "ok":
+        raise RuntimeError(f"frame import failed: {imported}")
+    kra_path = None
+    if save_kra:
+        kra_path = os.path.abspath(save_kra)
+        os.makedirs(os.path.dirname(kra_path), exist_ok=True)
+        saved_kra = json.loads(krita_save_image(kra_path, document=final_doc))
+        if saved_kra.get("status") != "ok":
+            raise RuntimeError(f"save .kra failed: {saved_kra}")
+    return json.dumps({
+        "status": "ok", "document": final_doc, "image_id": final_doc,
+        "fps": fps, "frames": frames, "frame_dir": frame_dir,
+        "frame_paths": frame_paths, "kra": kra_path,
+        "import": imported.get("result"),
+    })
 
 
 @mcp.tool()

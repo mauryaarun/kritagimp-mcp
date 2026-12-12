@@ -125,6 +125,29 @@ Behind the scenes each request runs the same loop:
 - **Bring your own photo** for realism: generate/supply an image file,
   ask the assistant to import and compose it in GIMP.
 
+## Brushes and Krita animation
+
+- **GIMP brushes**: `paint_strokes` uses GIMP's real brush engine —
+  select any installed brush by name (`brush_name="2. Block 01"`),
+  set `hardness` (0–1) and `opacity`; unknown brush names fall back to
+  the current brush and the result reports `brush_used`. `draw_line`
+  also accepts `brush_name`. See [examples/brushes](examples/brushes/prompt.md).
+- **Krita brushes**: `krita_paint_strokes` paints with simulated dab
+  patterns (`round`/`flat`/`chalk`/`splatter`) blended per-dab in the
+  bridge's pixel engine. `krita_list_brush_presets` enumerates Krita's
+  ~144 named paintop presets and `krita_set_brush_preset` selects one
+  for interactive painting in the GUI.
+- **Krita animation**: Krita's Python API has no keyframe-creation
+  calls, so animations are built the supported way —
+  `krita_create_animation` makes the animated document (fps + playback
+  range + animation-enabled layer), frames are painted/exported as a
+  PNG sequence, and `krita_import_frames` lands them as real keyframes
+  via `Document.importAnimation`. `krita_export_frames` writes any
+  frame range back out as PNGs, and `.kra` saves keep the native
+  timeline. Try: “create a bouncing ball animation in Krita, 24 frames
+  at 12 fps” (`krita_create_bouncing_ball_animation`) — see
+  [examples/krita-animation](examples/krita-animation/prompt.md).
+
 ## Working on images you already have open
 
 You don't have to start from a blank canvas. Point the assistant at any
@@ -176,7 +199,8 @@ layer as a transparent PNG”.
 | `inspect_canvas` | PNG preview of a canvas back to the LLM (downscaled copy; live image untouched) |
 | `inspect_region` | Zoomed PNG preview of one region (x, y, width, height) for detailed checks |
 | `add_layer`, `add_text_layer` | Blank/filled layers; text layers (font/color/size) |
-| `draw_line`, `draw_rectangle_outline` | Brush strokes on a given or new `Drawing` layer |
+| `draw_line`, `draw_rectangle_outline` | Brush strokes on a given or new `Drawing` layer (`draw_line` accepts an optional `brush_name`) |
+| `paint_strokes` | Freehand polyline with a named GIMP brush, hardness, and opacity |
 | `fill_rectangle`, `fill_ellipse` | Solid shapes, each its own layer |
 | `set_layer_properties`, `duplicate_layer`, `delete_layer` | Layer rename/opacity/visibility/offset/blend mode, copy, remove |
 | `apply_adjustment` | Brightness/contrast (−1…1), desaturate, invert a layer |
@@ -205,6 +229,9 @@ Same operations against Krita documents (addressed by document/layer
 | `krita_list_images`, `krita_analyse_image`, `krita_sample_pixel` | Documents/layers, colour analysis, single-pixel sampling |
 | `krita_inspect_canvas`, `krita_inspect_region` | PNG previews of the document / a region |
 | `krita_add_layer`, `krita_fill_rectangle`, `krita_fill_ellipse`, `krita_draw_line` | Paint layers, solid shapes, brush strokes |
+| `krita_paint_strokes` | Freehand polyline with dab patterns: `round` (soft), `flat` (hard), `chalk` (grainy), `splatter` (speckled), plus opacity |
+| `krita_list_brush_presets`, `krita_set_brush_preset` | Enumerate/select Krita's named paintop presets for interactive painting |
+| `krita_create_animation`, `krita_import_frames`, `krita_export_frames`, `krita_animation_info`, `krita_create_bouncing_ball_animation` | Krita animation: animated document skeleton, frame-sequence import, frame PNG export, timeline info, end-to-end bouncing-ball demo |
 | `krita_set_layer_properties`, `krita_duplicate_layer`, `krita_delete_layer` | Rename/opacity/visibility, copy, remove nodes |
 | `krita_resize_image`, `krita_rotate_image`, `krita_crop_image`, `krita_flip_image` | Scale, rotate any angle, crop, flip (paint layers) |
 | `krita_save_image`, `krita_export_layer` | Export PNG/JPG or native `.kra`; export one layer |
