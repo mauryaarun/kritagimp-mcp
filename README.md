@@ -128,15 +128,23 @@ Behind the scenes each request runs the same loop:
 ## Brushes and Krita animation
 
 - **GIMP brushes**: `paint_strokes` uses GIMP's real brush engine —
-  select any installed brush by name (`brush_name="2. Block 01"`),
-  set `hardness` (0–1) and `opacity`; unknown brush names fall back to
-  the current brush and the result reports `brush_used`. `draw_line`
-  also accepts `brush_name`. See [examples/brushes](examples/brushes/prompt.md).
-- **Krita brushes**: `krita_paint_strokes` paints with simulated dab
-  patterns (`round`/`flat`/`chalk`/`splatter`) blended per-dab in the
-  bridge's pixel engine. `krita_list_brush_presets` enumerates Krita's
-  ~144 named paintop presets and `krita_set_brush_preset` selects one
-  for interactive painting in the GUI.
+  select any installed brush by name (`brush_name="2. Block 01"`, see
+  `list_gimp_brushes`), set `hardness` (0–1), `opacity`, and brush
+  `dynamics_name`; unknown brush names fall back to the current brush
+  and the result reports `brush_used`. `paint_method` switches between
+  `paintbrush`, `airbrush`, `eraser`, and `smudge`. `draw_line` also
+  accepts `brush_name`. See [examples/brushes](examples/brushes/prompt.md).
+- **Krita brushes**: `krita_paint_strokes` has two engines — `pixel`
+  (default): simulated dab patterns (`round`/`flat`/`chalk`/`splatter`)
+  blended per-dab in the bridge's pixel engine; and `native`: Krita's
+  real paintop engine via `Node.paintLine`, with the foreground colour
+  set from your colour and an optional named preset (`preset_name`,
+  `pressure`). `krita_list_brush_presets` enumerates Krita's ~144 named
+  paintop presets and `krita_set_brush_preset` selects one. Erasure is
+  pixel-based (`krita_erase_strokes`, destination-out): Krita's native
+  eraser mode/presets are *not* honoured by the `paintLine` API
+  (probed live — it paints the foreground colour instead), so the
+  pixel eraser is the reliable path.
 - **Krita animation**: Krita's Python API has no keyframe-creation
   calls, so animations are built the supported way —
   `krita_create_animation` makes the animated document (fps + playback
@@ -200,7 +208,8 @@ layer as a transparent PNG”.
 | `inspect_region` | Zoomed PNG preview of one region (x, y, width, height) for detailed checks |
 | `add_layer`, `add_text_layer` | Blank/filled layers; text layers (font/color/size) |
 | `draw_line`, `draw_rectangle_outline` | Brush strokes on a given or new `Drawing` layer (`draw_line` accepts an optional `brush_name`) |
-| `paint_strokes` | Freehand polyline with a named GIMP brush, hardness, and opacity |
+| `paint_strokes` | Freehand polyline with named GIMP brushes, hardness, opacity, dynamics, and paint method (paintbrush/airbrush/eraser/smudge) |
+| `list_gimp_brushes` | List installed GIMP brush names |
 | `fill_rectangle`, `fill_ellipse` | Solid shapes, each its own layer |
 | `set_layer_properties`, `duplicate_layer`, `delete_layer` | Layer rename/opacity/visibility/offset/blend mode, copy, remove |
 | `apply_adjustment` | Brightness/contrast (−1…1), desaturate, invert a layer |
