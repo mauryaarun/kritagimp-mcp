@@ -61,6 +61,28 @@ class TestApp(unittest.TestCase):
         self.assertEqual(job["status"], "error")
         self.assertIn("not configured", job["error"])
 
+    def test_threejs_server_mode_error_path(self):
+        from unittest.mock import patch
+
+        import app.jobs as jobstore
+
+        with patch.object(jobstore, "_run_node_renderer",
+                          side_effect=RuntimeError("headless-gl unavailable (test)")):
+            r = self.client.post("/api/jobs", json={
+                "prompt": "an elephant in the forest", "mode": "threejs-server",
+            })
+            self.assertEqual(r.status_code, 202)
+            job_id = r.json()["id"]
+            deadline = time.time() + 20
+            job = {}
+            while time.time() < deadline:
+                job = self.client.get(f"/api/jobs/{job_id}").json()
+                if job["status"] in ("done", "error"):
+                    break
+                time.sleep(0.2)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("headless-gl unavailable", job["error"])
+
     def test_external_threejs_job_registration(self):
         import app.jobs as jobstore
 

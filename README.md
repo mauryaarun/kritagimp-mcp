@@ -370,6 +370,7 @@ Pipelines (all 800×600, outputs in `app/outputs/`, gitignored):
 | `generate` | AI generation via an OpenAI-compatible Images API (`IMAGE_API_KEY`/`OPENAI_API_KEY`, `IMAGE_API_BASE_URL`, `IMAGE_MODEL` env vars) |
 | `generate+gimp` / `generate+krita` | Generate a base image, then finish it in GIMP/Krita (enhance duplicate layer, saturation/brightness, optional frame + caption) — the fastest route to a polished result |
 | `threejs` | Native WebGL 3D scene built and rendered **in the browser** (vendored Three.js, no GIMP/Krita needed): orbit/zoom the scene, capture a PNG of your chosen angle into the gallery |
+| `threejs-server` | Same Three.js scenes rendered **headlessly in Node** (headless-gl, Puppeteer/Chrome fallback) — no browser window, ~1s per image. Requires `cd app/three_render && npm install` once |
 
 No provider key handy? Generate with your MCP client's inbuilt image
 tool, then upload the file in the app (or pass its path) and choose

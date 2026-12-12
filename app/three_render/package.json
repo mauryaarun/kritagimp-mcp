@@ -1,0 +1,11 @@
+{
+  "name": "kritagimp-three-render",
+  "private": true,
+  "type": "module",
+  "description": "Headless Node renderer for KritaGIMP Three.js scenes (gl, with puppeteer-core/Chrome fallback)",
+  "dependencies": {
+    "gl": "^8.1.6",
+    "pngjs": "^7.0.0",
+    "puppeteer-core": "^22.15.0"
+  }
+}

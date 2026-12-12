@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Three.js headless render</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#9fd4f5}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from "./vendor/three.module.js";
+import { buildSceneForPrompt } from "./three_scenes.js";
+
+const q = new URLSearchParams(location.search);
+const prompt = q.get("prompt") || "an elephant in the forest";
+const az = parseFloat(q.get("azimuth") || "0");
+const el = parseFloat(q.get("elevation") || "0.09");
+const dist = parseFloat(q.get("distance") || "10.5");
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd4f5);
+scene.fog = new THREE.Fog(0xcfe9f7, 20, 48);
+scene.add(new THREE.HemisphereLight(0xdff2ff, 0x8a7a5a, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+sun.position.set(-6, 10, -7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -10; sun.shadow.camera.right = 10;
+sun.shadow.camera.top = 10; sun.shadow.camera.bottom = -10;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xdfeaff, 0.5);
+fill.position.set(7, 4, -8);
+scene.add(fill);
+
+const group = buildSceneForPrompt(scene, prompt);
+scene.add(group);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 120);
+const target = new THREE.Vector3(0, 1.7, 0);
+camera.position.set(
+  target.x + dist * Math.cos(el) * Math.sin(az),
+  target.y + dist * Math.sin(el),
+  target.z - dist * Math.cos(el) * Math.cos(az),
+);
+camera.lookAt(target);
+renderer.render(scene, camera);
+window.__ready = true;
+</script>
+</body>
+</html>

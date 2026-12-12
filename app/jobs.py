@@ -9,8 +9,10 @@ Modes:
 
 Every step is timed and recorded on the job for the UI progress view.
 """
+import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -19,7 +21,7 @@ from app import providers, renderers
 from app.scenes import spec_from_prompt
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
-MODES = ("generate", "gimp", "krita", "generate+gimp", "generate+krita")
+MODES = ("generate", "gimp", "krita", "generate+gimp", "generate+krita", "threejs-server")
 
 _jobs = {}
 _jobs_lock = threading.Lock()
@@ -118,6 +120,52 @@ class _Stepper:
             self.job["updated_at"] = _now()
 
 
+def _run_node_renderer(prompt, out_path):
+    """Render a Three.js scene headlessly in Node (gl, Chrome fallback). Returns parsed timing dict."""
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js not found on PATH; install Node >= 18 (or use the browser Three.js mode)")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "three_render", "render.mjs")
+    cmd = [node, script, "--prompt", prompt, "--out", out_path,
+           "--width", "800", "--height", "600", "--engine", "auto"]
+    # headless-gl (ANGLE) still wants an X display to initialize EGL on
+    # this platform; give the child a private Xvfb when none is set.
+    env = dict(os.environ)
+    xvfb_proc = None
+    try:
+        if not env.get("DISPLAY"):
+            import kritagimp_mcp.server as _srv
+
+            disp = _srv._free_display()
+            if disp and shutil.which("Xvfb"):
+                xvfb_proc = subprocess.Popen(
+                    ["Xvfb", disp, "-screen", "0", "1280x800x24"],
+                    stdout=open("/tmp/three_xvfb.log", "ab"),
+                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                env["DISPLAY"] = disp
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    finally:
+        if xvfb_proc is not None:
+            xvfb_proc.kill()
+    if proc.returncode != 0 or not os.path.exists(out_path):
+        tail = (proc.stderr or proc.stdout or "")[-600:]
+        raise RuntimeError(
+            f"headless Three.js render failed (install deps with: cd app/three_render && npm install): {tail}"
+        )
+    info = {}
+    for line in reversed((proc.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                info = json.loads(line)
+                break
+            except ValueError:
+                continue
+    return info
+
+
 def run_job(job_id):
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -140,7 +188,14 @@ def run_job(job_id):
             base = step("generate_image", _gen)
             job["base_image"] = base
 
-        if mode == "generate":
+        if mode == "threejs-server":
+            info = step("render_threejs_headless", lambda: _run_node_renderer(job["prompt"], out_path))
+            if isinstance(info, dict) and info:
+                job["steps"][-1]["note"] = (
+                    f"engine={info.get('engine')} build={info.get('build_ms', 0) / 1000:.2f}s "
+                    f"render={info.get('render_ms', 0) / 1000:.2f}s"
+                )
+        elif mode == "generate":
             step("finalize", lambda: renderers.save_generated(open(base, "rb").read(), out_path))
         elif mode in ("gimp", "generate+gimp"):
             if base:
