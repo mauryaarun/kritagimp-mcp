@@ -338,7 +338,11 @@ the bridge's environment and the server's.
 See [`examples/`](examples/README.md). The current gallery is a fresh
 four-engine comparison: [`examples/comparison20/`](examples/comparison20/README.md)
 renders the **same 20 prompts in GIMP, Krita, Three.js, and Blender**
-(80 images, contact sheets, and per-step timings for every render).
+(80 images, contact sheets, and per-step timings for every render). The
+animation gallery ([`examples/animation5/`](examples/animation5/README.md))
+renders **5 animated scenes in Krita, Three.js, and Blender** (15 clips +
+native Krita `.kra` files with real keyframes; GIMP has no animation
+timeline), with filmstrips and per-step timings.
 
 ## Tests
 

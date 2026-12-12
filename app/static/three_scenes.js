@@ -293,7 +293,9 @@ function _hexLerp(c0, c1, t) {
     ...a.map((v, i) => Math.pow((v + (b[i] - v) * t) / 255, 2.2)),
   );
 }
-const _px = (x) => (x - 400) / 100;
+// Camera sits at -Z looking toward +Z, so world +X appears on the left of
+// frame; negate X so prims keep their 2D left-to-right orientation.
+const _px = (x) => (400 - x) / 100;
 const _py = (y) => (300 - y) / 100;
 
 export function buildPrimsScene(scene, prims) {
