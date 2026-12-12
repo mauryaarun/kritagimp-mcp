@@ -33,7 +33,7 @@ from gi.repository import Gegl, Gio, Gimp, GimpUi, GLib, GObject  # noqa: E402
 
 HOST = os.environ.get("GIMP_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GIMP_MCP_PORT", "9877"))
-BRIDGE_VERSION = "2.1"
+BRIDGE_VERSION = "2.2"
 PROTOCOL = 1
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct(">I")

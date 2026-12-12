@@ -1,15 +1,17 @@
 {
   "mcpServers": {
-    "gimp": {
+    "kritagimp": {
       "command": "uv",
-      "args": ["run", "--with", "mcp", "python", "/home/arun/gimp_mcp/gimp_mcp_server.py"],
+      "args": ["run", "--with", "mcp", "python", "/home/arun/gimp_mcp/kritagimp_mcp_server.py"],
       "env": {
         "GIMP_MCP_HOST": "127.0.0.1",
         "GIMP_MCP_PORT": "9877",
         "GIMP_MCP_TIMEOUT": "120",
         "GIMP_MCP_AUTOSTART": "1",
+        "GIMP_MCP_MODE": "auto",
         "KRITA_MCP_PORT": "9878",
-        "KRITA_MCP_AUTOSTART": "1"
+        "KRITA_MCP_AUTOSTART": "1",
+        "KRITA_MCP_MODE": "auto"
       }
     }
   }

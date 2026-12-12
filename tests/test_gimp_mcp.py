@@ -52,7 +52,7 @@ class FakeBridge(threading.Thread):
                 payload = json.loads(_recv_exact(conn, length))
                 self.last_payload = payload
                 if payload.get("type") == "ping":
-                    resp = {"status": "ok", "version": "2.1", "protocol": 1, "images_open": 1}
+                    resp = {"status": "ok", "version": "2.2", "protocol": 1, "images_open": 1}
                 elif payload.get("type") == "export_preview":
                     resp = {"status": "ok", "path": self.preview_path,
                             "size_bytes": len(PNG_1X1), "image_id": 1}
@@ -83,7 +83,7 @@ class TestServer(unittest.TestCase):
     def test_ping(self):
         res = json.loads(srv.gimp_ping())
         self.assertEqual(res["status"], "ok")
-        self.assertEqual(res["version"], "2.1")
+        self.assertEqual(res["version"], "2.2")
 
     def test_large_request_and_response(self):
         res = srv.send_to_gimp({"type": "exec_python", "code": "big-result " + "x" * 200_000})
@@ -214,6 +214,67 @@ class TestServer(unittest.TestCase):
             listener.close()
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["version"], "fake-krita")
+
+    def test_mode_normalization_and_backends_status(self):
+        self.assertEqual(srv._normalize_mode("console"), "headless")
+        self.assertEqual(srv._normalize_mode("display"), "gui")
+        self.assertEqual(srv._normalize_mode("bogus"), "auto")
+        self.assertEqual(srv._normalize_mode(None), "auto")
+        old = (srv.GIMP_PORT, srv.KRITA_PORT)
+        srv.GIMP_PORT = srv.KRITA_PORT = self._dead_port()
+        try:
+            res = json.loads(srv.backends_status())
+        finally:
+            srv.GIMP_PORT, srv.KRITA_PORT = old
+        self.assertEqual(res["status"], "ok")
+        for backend in ("gimp", "krita"):
+            b = res["backends"][backend]
+            self.assertFalse(b["port_open"])
+            self.assertIn(b["configured_mode"], ("auto", "gui", "headless"))
+            self.assertIn(b["effective_mode"], ("gui", "headless"))
+
+    def test_launch_gimp_headless_args(self):
+        captured = {}
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        def fake_launch_app(*args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return DummyProc()
+
+        old = (srv.GIMP_MODE, srv._launch_app)
+        srv.GIMP_MODE, srv._launch_app = "headless", fake_launch_app
+        try:
+            srv._launch_gimp()
+        finally:
+            srv.GIMP_MODE, srv._launch_app = old
+        self.assertIn("-i", captured["args"][1])
+        self.assertEqual(captured["kwargs"].get("display_mode"), "headless")
+        self.assertFalse(captured["kwargs"].get("headless_needs_display"))
+
+    def test_launch_krita_headless_needs_display(self):
+        captured = {}
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        def fake_launch_app(*args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return DummyProc()
+
+        old = (srv.KRITA_MODE, srv._launch_app)
+        srv.KRITA_MODE, srv._launch_app = "headless", fake_launch_app
+        try:
+            srv._launch_krita()
+        finally:
+            srv.KRITA_MODE, srv._launch_app = old
+        self.assertEqual(captured["kwargs"].get("display_mode"), "headless")
+        self.assertTrue(captured["kwargs"].get("headless_needs_display"))
 
     def test_inspect_canvas_returns_image(self):
         content = srv.inspect_canvas()

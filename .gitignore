@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 *.bak.zip
+.venv/
+*.egg-info/
+uv.lock

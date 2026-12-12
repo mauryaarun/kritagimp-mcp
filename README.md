@@ -1,4 +1,4 @@
-# GIMP & Krita MCP — create images with GIMP or Krita, from a prompt
+# KritaGIMP MCP Server — create images with GIMP or Krita, from a prompt
 
 **An MCP server that turns your AI assistant into a GIMP/Krita artist.**
 Describe the image you want in plain language and the assistant creates
@@ -9,9 +9,9 @@ GIMP `.xcf` / Krita `.kra` native). No manual clicking, no screenshots:
 the artwork is built from editable layers in the app itself.
 
 ```
-You ──prompt──▶ MCP client (e.g. OpenCode) ──stdio──▶ gimp_mcp_server.py
-                                                          ├─ TCP localhost:9877 ─▶ gimp_mcp_bridge.py (GIMP plug-in)
-                                                          └─ TCP localhost:9878 ─▶ krita_mcp_bridge.py (Krita plug-in)
+You ──prompt──▶ MCP client (e.g. OpenCode) ──stdio──▶ kritagimp_mcp_server.py
+                                                          ├─ TCP localhost:9877 ─▶ bridges/gimp (GIMP plug-in)
+                                                          └─ TCP localhost:9878 ─▶ bridges/krita (Krita plug-in)
 ```
 
 GIMP tools are the unprefixed ones (`create_canvas`, `inspect_canvas`,
@@ -37,20 +37,22 @@ in both apps lives in [`examples/comparison/`](examples/comparison/README.md).
 
 ### Honest style note
 
-Artwork is painted procedurally in GIMP, so it comes out as clean,
+Artwork is painted procedurally in the app, so it comes out as clean,
 layered **illustration** by default. For a photo-realistic result,
-generate or supply a photo first, then composite/grade it in GIMP with
-`import_image_as_layer` + filters via `run_gimp_python` — the tools
-support both workflows.
+generate or supply a photo first, then composite/grade it in GIMP or
+Krita (`import_image_as_layer` / `krita_open_image` + filters via
+`run_gimp_python` / `run_krita_python`) — the tools support both
+workflows.
 
 ## How to use it
 
 ### Setup (once)
 
-1. **Install the bridge plug-in:**
+1. **Install the bridge plug-ins** (GIMP + Krita):
 
    ```bash
-   ./install_bridge.sh   # copies gimp_mcp_bridge.py to ~/.config/GIMP/<ver>/plug-ins/gimp_mcp_bridge/
+   ./install.sh   # GIMP: bridges/gimp/ → ~/.config/GIMP/<ver>/plug-ins/
+                  # Krita: bridges/krita/ → ~/.local/share/krita/pykrita/
    ```
 
    Restart GIMP after installing.
@@ -66,11 +68,28 @@ support both workflows.
    `uv run --with mcp` — no venv needed. In OpenCode, `opencode mcp add`
    or `/mcps` manages the same entry.
 
-3. **That's it** — no need to pre-start GIMP. With autostart on
-   (default), the first tool call launches GIMP with the bridge plug-in
-   started, waits for it to listen, and retries your request (using
-   `$DISPLAY` if set, otherwise a private Xvfb). Prefer manual control?
-   Start GIMP yourself and use **Tools > MCP > Start MCP Socket Server**.
+3. **That's it** — no need to pre-start the apps. With autostart on
+   (default), the first tool call launches GIMP and/or Krita with its
+   bridge plug-in started, waits for it to listen, and retries your
+   request. Prefer manual control? Start GIMP yourself and use
+   **Tools > MCP > Start MCP Socket Server** (Krita's bridge auto-starts
+   on launch once enabled).
+
+### Display modes: GUI or headless, per app
+
+Set `GIMP_MCP_MODE` / `KRITA_MCP_MODE` to `auto` (default), `gui`, or
+`headless` (aliases: `display`→gui, `console`/`batch`→headless). Modes
+apply when the server *autostarts* the app; check the effective state
+any time with the `backends_status` tool.
+
+| Mode | GIMP | Krita |
+|---|---|---|
+| `auto` | GUI on `$DISPLAY` if set, else private Xvfb | GUI on `$DISPLAY` if set, else private Xvfb |
+| `gui` | Always GUI (same fallback as auto) | Always GUI (same fallback as auto) |
+| `headless` | True console mode (`gimp -i`, no display at all; displays are best-effort) | Private Xvfb — no window on your display (Krita's offscreen platform crashes on 5.3, so it still needs a virtual display) |
+
+Headless is ideal for batch/agent runs (no window theft, works over
+SSH); GUI mode lets you watch and take over the session yourself.
 
 ### Creating an image (the normal flow)
 
@@ -146,6 +165,7 @@ layer as a transparent PNG”.
 
 | Tool | Purpose |
 |---|---|
+| `backends_status` | Both backends at a glance: mode, host:port, bridge up/down, autostart pid/display — never launches anything |
 | `gimp_ping` | Bridge reachability + version + open-image count (also triggers autostart) |
 | `create_canvas` / `create_canvas_and_draw_shapes` | New filled RGB canvas (`create_canvas_and_draw_shapes` is the legacy name) |
 | `open_image` | Open a file as a new displayed image |
@@ -207,10 +227,12 @@ Server-side environment variables (set in your MCP client's `env` block):
 | `GIMP_MCP_AUTOSTART` | `1` | Launch GIMP on first tool call if no bridge is listening |
 | `GIMP_MCP_AUTOSTART_TIMEOUT` | `60` | Seconds to wait for autostarted GIMP to listen |
 | `GIMP_MCP_GIMP_BIN` | `gimp` | GIMP executable used by autostart |
+| `GIMP_MCP_MODE` | `auto` | GIMP display mode: `auto`/`gui`/`headless` |
 | `KRITA_MCP_HOST` | `127.0.0.1` | Krita bridge host |
 | `KRITA_MCP_PORT` | `9878` | Krita bridge port — must match the Krita plug-in's environment |
 | `KRITA_MCP_AUTOSTART` | `1` | Launch Krita on first `krita_*` call if its bridge isn't listening |
 | `KRITA_MCP_BIN` | `krita` | Krita executable used by autostart |
+| `KRITA_MCP_MODE` | `auto` | Krita display mode: `auto`/`gui`/`headless` (headless = private Xvfb) |
 
 Autostart details: GIMP uses `$DISPLAY` when set (you can watch it work),
 otherwise the server starts a private Xvfb. Autostarted processes are
@@ -257,8 +279,13 @@ the bridge's environment and the server's.
   binding every 5 s, so a transient port conflict with another Krita
   instance resolves once that instance exits.
 - **Krita export looks one layer stale** — update the installed plug-in
-  (`./install_bridge.sh` + restart Krita): current versions update the
+  (`./install.sh` + restart Krita): current versions update the
   node and refresh the projection before exporting/analysing.
+- **Headless mode confusion** — GIMP `headless` is true console mode
+  (`gimp -i`, works with no DISPLAY). Krita `headless` uses a private
+  Xvfb: its offscreen Qt platform crashes on Krita 5.3, so don't set
+  `QT_QPA_PLATFORM=offscreen` for the bridge. Use `backends_status`
+  to see each backend's configured/recorded mode and display.
 
 ## Examples
 
@@ -278,6 +305,22 @@ Covers framing (partial/chunked/large replies), validation, and autostart
 against a fake bridge. For a live check, install the bridge, then call
 `gimp_ping` → `create_canvas` → `inspect_canvas` (autostart launches GIMP
 for you).
+
+## Project structure
+
+```
+kritagimp_mcp/
+  server.py            unified MCP server (both backends, modes, autostart)
+kritagimp_mcp_server.py  canonical entrypoint (`python kritagimp_mcp_server.py`)
+gimp_mcp_server.py       backward-compatible alias entrypoint
+bridges/
+  gimp/                GIMP 3 plug-in (port 9877)
+  krita/               Krita 5 plug-in (port 9878)
+install.sh             installs both plug-ins (install_bridge.sh = alias)
+examples/              prompt/output gallery + 50-prompt GIMP-vs-Krita comparison
+tests/                 unit tests against a fake bridge
+pyproject.toml         package metadata; `pip install .` provides `kritagimp-mcp`
+```
 
 ## Development: wire protocol
 

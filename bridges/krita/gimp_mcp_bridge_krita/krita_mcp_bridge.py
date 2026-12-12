@@ -38,7 +38,7 @@ except ImportError:
 
 HOST = os.environ.get("KRITA_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KRITA_MCP_PORT", "9878"))
-BRIDGE_VERSION = "1.0"
+BRIDGE_VERSION = "1.1"
 PROTOCOL = 1
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct(">I")
