@@ -19,7 +19,7 @@ GIMP tools are the unprefixed ones (`create_canvas`, `inspect_canvas`,
 (`krita_create_canvas`, `krita_inspect_canvas`, `run_krita_python`, …)
 with parallel semantics — documents/layers addressed by name, defaults
 resolve to the active document/node. A side-by-side render of 50 prompts
-in both apps lives in [`examples/comparison/`](examples/comparison/README.md).
+in both apps lives in [`examples/comparison20/`](examples/comparison20/README.md).
 
 ## What you can create
 
@@ -103,9 +103,9 @@ Just ask your assistant, in the MCP client connected to this server:
 
 | Prompt you might type | What happens |
 |---|---|
-| “create an image of a dog using gimp” | New canvas → layered dog drawing → preview check → export. See [examples/dog](examples/dog/prompt.md). |
-| “build a home with garden in gimp as realistic” | Perspective house scene with gradient sky, textures, fence, flower beds. See [examples/home-garden](examples/home-garden/prompt.md). |
-| “make a sunset over a mountain lake, 1600×1000, save it to Pictures” | Gradient sky/lake, mountain silhouettes, reflection. See [examples/sunset-lake](examples/sunset-lake/prompt.md). |
+| “create an image of a dog using gimp” | New canvas → layered dog drawing → preview check → export. See [examples/comparison20](examples/comparison20/README.md). |
+| “build a home with garden in gimp as realistic” | Perspective house scene with gradient sky, textures, fence, flower beds. See [examples/comparison20](examples/comparison20/README.md). |
+| “make a sunset over a mountain lake, 1600×1000, save it to Pictures” | Gradient sky/lake, mountain silhouettes, reflection. See [examples/comparison20](examples/comparison20/README.md). |
 | “open ~/photo.jpg, add a ‘Road trip!’ caption at the bottom, export a JPG” | Opens the photo, adds a text layer, exports a copy — original untouched. |
 | “put this generated image on a blue poster background with a white border and my name on it” | Canvas + `import_image_as_layer` + frame/caption layers + export. |
 
@@ -139,7 +139,7 @@ Behind the scenes each request runs the same loop:
   `dynamics_name`; unknown brush names fall back to the current brush
   and the result reports `brush_used`. `paint_method` switches between
   `paintbrush`, `airbrush`, `eraser`, and `smudge`. `draw_line` also
-  accepts `brush_name`. See [examples/brushes](examples/brushes/prompt.md).
+  accepts `brush_name`. See [examples/comparison20](examples/comparison20/README.md).
 - **Krita brushes**: `krita_paint_strokes` has two engines — `pixel`
   (default): simulated dab patterns (`round`/`flat`/`chalk`/`splatter`)
   blended per-dab in the bridge's pixel engine; and `native`: Krita's
@@ -160,7 +160,7 @@ Behind the scenes each request runs the same loop:
   frame range back out as PNGs, and `.kra` saves keep the native
   timeline. Try: “create a bouncing ball animation in Krita, 24 frames
   at 12 fps” (`krita_create_bouncing_ball_animation`) — see
-  [examples/krita-animation](examples/krita-animation/prompt.md).
+  [examples/comparison20](examples/comparison20/README.md).
 
 ## Working on images you already have open
 
@@ -335,11 +335,10 @@ the bridge's environment and the server's.
 
 ## Examples
 
-See [`examples/`](examples/README.md) — prompts and their GIMP-painted
-outputs (dog, home with garden, sunset lake), with notes on techniques
-and limitations. For a head-to-head, [`examples/comparison/`](examples/comparison/README.md)
-renders the **same 50 prompts in both GIMP and Krita** (100 images, with
-contact sheets).
+See [`examples/`](examples/README.md). The current gallery is a fresh
+four-engine comparison: [`examples/comparison20/`](examples/comparison20/README.md)
+renders the **same 20 prompts in GIMP, Krita, Three.js, and Blender**
+(80 images, contact sheets, and per-step timings for every render).
 
 ## Tests
 
@@ -391,7 +390,7 @@ bridges/
   krita/               Krita 5 plug-in (port 9878)
 install.sh             installs both plug-ins (install_bridge.sh = alias)
 app/                   KritaGIMP Image Studio web app (FastAPI + JS frontend, ./run_app.sh)
-examples/              prompt/output gallery + 50-prompt GIMP-vs-Krita comparison
+examples/              fresh comparison gallery: 20 prompts x GIMP/Krita/Three.js/Blender with timings
 tests/                 unit tests against a fake bridge
 pyproject.toml         package metadata; `pip install .` provides `kritagimp-mcp`
 ```

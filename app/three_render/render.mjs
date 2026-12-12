@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as THREE from "../static/vendor/three.module.js";
-import { buildSceneForPrompt } from "../static/three_scenes.js";
+import { buildSceneForPrompt, buildPrimsScene } from "../static/three_scenes.js";
 
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -22,7 +22,7 @@ const H = parseInt(args.height || "600", 10);
 const engineWanted = args.engine || "auto";
 const az = parseFloat(args.azimuth || "0");
 const el = parseFloat(args.elevation || "0.09");
-const dist = parseFloat(args.distance || "10.5");
+const dist = parseFloat(args.distance || (args.prims ? "7.8" : "10.5"));
 
 function setupScene() {
   const scene = new THREE.Scene();
@@ -45,7 +45,7 @@ function setupScene() {
 
 function setupCamera() {
   const camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 120);
-  const target = new THREE.Vector3(0, 1.7, 0);
+  const target = new THREE.Vector3(0, args.prims ? 0 : 1.7, 0);
   camera.position.set(
     target.x + dist * Math.cos(el) * Math.sin(az),
     target.y + dist * Math.sin(el),
@@ -102,8 +102,9 @@ async function renderWithChrome(sceneInfo) {
   if (!executablePath) throw new Error("no system Chrome/Chromium found for puppeteer-core fallback");
   const here = path.dirname(fileURLToPath(import.meta.url));
   const pagePath = path.join(here, "..", "static", "render_page.html");
+  const primsParam = args.prims ? `&prims=${encodeURIComponent(path.resolve(args.prims))}` : "";
   const url = "file://" + pagePath +
-    `?prompt=${encodeURIComponent(prompt)}&azimuth=${az}&elevation=${el}&distance=${dist}`;
+    `?prompt=${encodeURIComponent(prompt)}&azimuth=${az}&elevation=${el}&distance=${dist}${primsParam}`;
   const browser = await puppeteer.launch({
     executablePath, headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader",
@@ -127,7 +128,13 @@ async function main() {
   const scene = setupScene();
   const camera = setupCamera();
   // Scene builders may override background/fog (e.g. rocket space).
-  const group = buildSceneForPrompt(scene, prompt);
+  let group;
+  if (args.prims) {
+    const prims = JSON.parse(fs.readFileSync(args.prims, "utf8"));
+    group = buildPrimsScene(scene, prims);
+  } else {
+    group = buildSceneForPrompt(scene, prompt);
+  }
   scene.add(group);
   const buildMs = Date.now() - t0;
 

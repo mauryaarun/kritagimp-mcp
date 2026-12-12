@@ -8,7 +8,7 @@
 <body>
 <script type="module">
 import * as THREE from "./vendor/three.module.js";
-import { buildSceneForPrompt } from "./three_scenes.js";
+import { buildSceneForPrompt, buildPrimsScene } from "./three_scenes.js";
 
 const q = new URLSearchParams(location.search);
 const prompt = q.get("prompt") || "an elephant in the forest";
@@ -40,11 +40,17 @@ const fill = new THREE.DirectionalLight(0xdfeaff, 0.5);
 fill.position.set(7, 4, -8);
 scene.add(fill);
 
-const group = buildSceneForPrompt(scene, prompt);
+let group;
+if (q.get("prims")) {
+  const prims = await (await fetch("file://" + q.get("prims"))).json();
+  group = buildPrimsScene(scene, prims);
+} else {
+  group = buildSceneForPrompt(scene, prompt);
+}
 scene.add(group);
 
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 120);
-const target = new THREE.Vector3(0, 1.7, 0);
+const target = new THREE.Vector3(0, q.get("prims") ? 0 : 1.7, 0);
 camera.position.set(
   target.x + dist * Math.cos(el) * Math.sin(az),
   target.y + dist * Math.sin(el),

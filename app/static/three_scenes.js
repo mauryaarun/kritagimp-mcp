@@ -281,3 +281,57 @@ export function buildSceneForPrompt(scene, prompt) {
   else buildLandscape(group, scene);
   return group;
 }
+
+// ---- Primitive-list builder (shared 800x600 scene specs from the Python
+// renderers): each prim becomes an extruded/flat 3D shape, front-to-back
+// by list order, so GIMP/Krita/Three.js/Blender comparisons share layout.
+function _hexLerp(c0, c1, t) {
+  const a = [1, 3, 5].map((i) => parseInt(c0.slice(i, i + 2), 16));
+  const b = [1, 3, 5].map((i) => parseInt(c1.slice(i, i + 2), 16));
+  // THREE.Color floats are working-space (linear); convert sRGB bytes.
+  return new THREE.Color(
+    ...a.map((v, i) => Math.pow((v + (b[i] - v) * t) / 255, 2.2)),
+  );
+}
+const _px = (x) => (x - 400) / 100;
+const _py = (y) => (300 - y) / 100;
+
+export function buildPrimsScene(scene, prims) {
+  const group = new THREE.Group();
+  scene.background = new THREE.Color(0xffffff);
+  scene.fog = null;
+  const n = prims.length;
+  prims.forEach(([layer, op, args, color, size], idx) => {
+    const z = (n - idx) * 0.02;
+    if (op === "rect") {
+      const [x, y, w, h] = args;
+      addMesh(group, new THREE.BoxGeometry(w / 100, h / 100, 0.18),
+        stdMat(color, 0.9), _px(x + w / 2), _py(y + h / 2), z);
+    } else if (op === "ellipse") {
+      const [x, y, w, h] = args;
+      const m = addMesh(group, new THREE.SphereGeometry(1, 24, 16), stdMat(color, 0.9),
+        _px(x + w / 2), _py(y + h / 2), z, w / 200, h / 200, 0.16);
+      m.castShadow = false;
+    } else if (op === "poly") {
+      const shape = new THREE.Shape(args.map(([x, y]) => new THREE.Vector2(_px(x), _py(y))));
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: false });
+      addMesh(group, geo, stdMat(color, 0.9), 0, 0, z - 0.09);
+    } else if (op === "line") {
+      const pts = args.map(([x, y]) => new THREE.Vector3(_px(x), _py(y), z));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const geo = new THREE.TubeGeometry(curve, Math.max(8, args.length * 3), Math.max(0.015, (size || 4) / 200), 8);
+      addMesh(group, geo, stdMat(color, 0.9), 0, 0, 0);
+    } else if (op === "grad") {
+      const [x, y, w, h] = args;
+      const [c0, c1] = color;
+      for (let yy = y; yy < y + h; yy += 16) {
+        const t = (yy - y) / Math.max(1, h - 1);
+        const hh = Math.min(16, y + h - yy);
+        addMesh(group, new THREE.BoxGeometry(w / 100, hh / 100, 0.18),
+          new THREE.MeshStandardMaterial({ color: _hexLerp(c0, c1, t), roughness: 0.95 }),
+          _px(x + w / 2), _py(yy + hh / 2), z);
+      }
+    }
+  });
+  return group;
+}

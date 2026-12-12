@@ -85,6 +85,40 @@ def b_animal(s):
     kind = s["animal"]
     p = [G("Sky", 0, 0, W, 440, s["sky0"], s["sky1"]),
          R("Ground", 0, 430, W, 170, s["ground"])]
+    if kind == "fish":
+        p += [L("Seaweed", [(90,600),(70,500),(105,420)], "#2e8b6e", 9),
+              L("Seaweed", [(720,600),(745,510),(715,435)], "#2e8b6e", 9),
+              E("Pebbles", 60, 575, 60, 22, "#8fa3b8"), E("Pebbles", 660, 580, 80, 20, "#8fa3b8")]
+        p.append(E("Fish", 265, 255, 300, 175, s["body"]))
+        p.append(P("Fish", [(290,330),(185,245),(185,435)], s["accent"]))
+        p.append(E("Fish", 380, 228, 90, 45, s["accent"]))
+        p.append(E("Fish", 345, 275, 24, 130, "#ffffff"))
+        p.append(E("Fish", 415, 275, 24, 130, "#ffffff"))
+        p.append(E("Fish", 490, 320, 26, 26, "#ffffff"))
+        p.append(E("Fish", 496, 326, 14, 14, "#222222"))
+        for bx, by, bs in [(600,220,16),(630,180,12),(655,140,10),(610,255,10)]:
+            p.append(E("Bubbles", bx, by, bs, bs, "#cfeeff"))
+        return p
+    if kind == "owl":
+        p.append(L("Branch", [(180,505),(620,485)], "#6d4c2f", 18))
+        p.append(E("Leaves", 150, 470, 90, 45, "#2f7d32"))
+        p.append(E("Leaves", 560, 455, 90, 45, "#388e3c"))
+        p.append(E("Owl", 305, 240, 195, 270, s["body"]))
+        p.append(E("Owl", 335, 360, 135, 115, "#e8dcc3"))
+        p.append(P("Owl", [(330,260),(360,205),(390,258)], s["accent"]))
+        p.append(P("Owl", [(415,258),(445,205),(475,260)], s["accent"]))
+        p.append(E("Owl", 340, 275, 58, 58, "#ffffff"))
+        p.append(E("Owl", 410, 275, 58, 58, "#ffffff"))
+        p.append(E("Owl", 355, 292, 28, 28, "#222222"))
+        p.append(E("Owl", 425, 292, 28, 28, "#222222"))
+        p.append(P("Owl", [(392,335),(412,335),(402,358)], "#f2994a"))
+        p.append(E("Owl", 300, 330, 42, 130, s["accent"]))
+        p.append(E("Owl", 463, 330, 42, 130, s["accent"]))
+        for fx, fy in [(365,395),(395,405),(430,395)]:
+            p.append(E("Owl", fx, fy, 12, 12, "#8a6d4b"))
+        p.append(L("Owl", [(375,500),(370,522)], "#f2994a", 5))
+        p.append(L("Owl", [(430,498),(435,520)], "#f2994a", 5))
+        return p
     if kind == "elephant":
         for i, hh in enumerate([150, 200, 170, 220, 185, 210]):
             bx = 40 + i * 135
@@ -114,6 +148,22 @@ def b_animal(s):
         p.append(E("Eye", 631, 249, 7, 7, "#ffffff"))
         return p
     body_c, belly_c, ear_c, accent = s["body"], s.get("belly", s["body"]), s.get("ear", s["body"]), s.get("accent", s["body"])
+    if kind in ("bird", "duck"):
+        p.append(P("Tail", [(300,345),(195,295),(210,395)], accent))
+        p.append(L("Legs", [(380,470),(375,540)], "#8a5a2b", 6))
+        p.append(L("Legs", [(455,470),(460,540)], "#8a5a2b", 6))
+        p.append(E("Body", 290, 310, 270, 185, body_c))
+        p.append(E("Wing", 340, 350, 150, 95, accent))
+        p.append(E("Head", 495, 215, 150, 140, body_c))
+        if kind == "duck":
+            p.append(E("Beak", 628, 295, 98, 42, "#f2994a"))
+        else:
+            p.append(P("Beak", [(638, 292), (700, 315), (638, 338)], "#f2994a"))
+        p.append(E("Eye", 580, 265, 24, 24, "#222222"))
+        p.append(E("Eye", 588, 271, 8, 8, "#ffffff"))
+        if s.get("crest"):
+            p.append(P("Crest", [(540,225),(565,180),(585,228)], accent))
+        return p
     tail = s.get("tail", "curve")
     if tail == "curve":
         p.append(L("Tail", [(300,390),(215,300),(185,225)], body_c, 30))
