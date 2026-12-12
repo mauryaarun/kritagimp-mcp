@@ -73,12 +73,14 @@ class TestServer(unittest.TestCase):
         cls.bridge = FakeBridge()
         cls.bridge.start()
         srv.GIMP_PORT = cls.bridge.port
-        # Isolate autostart pidfile from any real autostarted GIMP.
+        # Isolate autostart pidfiles from any real autostarted apps.
         srv._AUTOSTART_PIDFILE = "/tmp/gimp_mcp_test_pidfile.json"
-        try:
-            os.remove(srv._AUTOSTART_PIDFILE)
-        except OSError:
-            pass
+        srv._KRITA_PIDFILE = "/tmp/krita_mcp_test_pidfile.json"
+        for pidfile in (srv._AUTOSTART_PIDFILE, srv._KRITA_PIDFILE):
+            try:
+                os.remove(pidfile)
+            except OSError:
+                pass
 
     def test_ping(self):
         res = json.loads(srv.gimp_ping())
@@ -282,7 +284,8 @@ class TestServer(unittest.TestCase):
         code = self.bridge.last_payload["code"]
         self.assertIn("get_by_name('2. Block 01')", code)
         self.assertIn("context_set_brush_hardness(0.5)", code)
-        self.assertIn("paintbrush_default(layer, [1.0, 2.0, 30.0, 40.0, 60.0, 20.0])", code)
+        self.assertIn("paintbrush_default", code)
+        self.assertIn("[1.0, 2.0, 30.0, 40.0, 60.0, 20.0]", code)
         with self.assertRaises(ValueError):
             srv.paint_strokes([[1, 2]])
         with self.assertRaises(ValueError):
@@ -307,6 +310,32 @@ class TestServer(unittest.TestCase):
             self.assertEqual(self.bridge.last_payload["type"], "export_animation_frames")
             with self.assertRaises(ValueError):
                 srv.krita_import_frames(["/nonexistent/frame.png"])
+        finally:
+            srv.KRITA_PORT, srv.KRITA_AUTOSTART = old_port, old_auto
+
+    def test_gimp_paint_methods_and_brush_list(self):
+        srv.paint_strokes([[1, 2], [30, 40]], paint_method="eraser")
+        self.assertIn("eraser_default", self.bridge.last_payload["code"])
+        srv.paint_strokes([[1, 2], [30, 40]], dynamics_name="Pressure Size")
+        self.assertIn("context_set_dynamics_name('Pressure Size')", self.bridge.last_payload["code"])
+        with self.assertRaises(ValueError):
+            srv.paint_strokes([[1, 2], [3, 4]], paint_method="laser")
+        srv.list_gimp_brushes()
+        self.assertIn("brushes_get_list", self.bridge.last_payload["code"])
+
+    def test_krita_native_and_erase_payloads(self):
+        old_port, old_auto = srv.KRITA_PORT, srv.KRITA_AUTOSTART
+        srv.KRITA_PORT, srv.KRITA_AUTOSTART = srv.GIMP_PORT, False
+        try:
+            srv.krita_paint_strokes([[1, 2], [30, 40]], "#ff0000", brush_size=12,
+                                    engine="native", preset_name="b) Basic-5 Size", pressure=0.8)
+            code = self.bridge.last_payload["code"]
+            self.assertIn("paint_native_line", code)
+            self.assertIn("setCurrentBrushPreset", code)
+            with self.assertRaises(ValueError):
+                srv.krita_paint_strokes([[1, 2], [3, 4]], engine="teleport")
+            srv.krita_erase_strokes([[1, 2], [30, 40]], brush_size=20)
+            self.assertIn("erase_polyline", self.bridge.last_payload["code"])
         finally:
             srv.KRITA_PORT, srv.KRITA_AUTOSTART = old_port, old_auto
 

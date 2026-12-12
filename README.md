@@ -229,7 +229,8 @@ Same operations against Krita documents (addressed by document/layer
 | `krita_list_images`, `krita_analyse_image`, `krita_sample_pixel` | Documents/layers, colour analysis, single-pixel sampling |
 | `krita_inspect_canvas`, `krita_inspect_region` | PNG previews of the document / a region |
 | `krita_add_layer`, `krita_fill_rectangle`, `krita_fill_ellipse`, `krita_draw_line` | Paint layers, solid shapes, brush strokes |
-| `krita_paint_strokes` | Freehand polyline with dab patterns: `round` (soft), `flat` (hard), `chalk` (grainy), `splatter` (speckled), plus opacity |
+| `krita_paint_strokes` | Freehand polyline: pixel dab patterns (`round`/`flat`/`chalk`/`splatter`) or native Krita brush engine (`engine="native"`, optional `preset_name`/`pressure`) |
+| `krita_erase_strokes` | Erase along a polyline (pixel destination-out) |
 | `krita_list_brush_presets`, `krita_set_brush_preset` | Enumerate/select Krita's named paintop presets for interactive painting |
 | `krita_create_animation`, `krita_import_frames`, `krita_export_frames`, `krita_animation_info`, `krita_create_bouncing_ball_animation` | Krita animation: animated document skeleton, frame-sequence import, frame PNG export, timeline info, end-to-end bouncing-ball demo |
 | `krita_set_layer_properties`, `krita_duplicate_layer`, `krita_delete_layer` | Rename/opacity/visibility, copy, remove nodes |

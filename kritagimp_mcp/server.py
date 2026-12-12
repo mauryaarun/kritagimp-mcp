@@ -889,6 +889,38 @@ result = {"image_id": img.get_id(), **layer_info(layer), "brush_used": _used}
 
 
 @mcp.tool()
+def list_gimp_brushes(filter_str: str = "") -> str:
+    """List installed GIMP brush names (optionally filtered by a substring pattern)."""
+    code = _fill(
+        """
+try:
+    _r = Gimp.brushes_get_list(__F__)
+except Exception as _e:
+    raise RuntimeError(f"brushes_get_list failed: {_e}")
+_names = []
+def _collect(_x):
+    if isinstance(_x, (list, tuple)):
+        for _v in _x:
+            _collect(_v)
+    elif hasattr(_x, "get_name"):
+        try:
+            _names.append(_x.get_name())
+        except Exception:
+            pass
+    elif isinstance(_x, str):
+        for _part in _x.replace("\\r", "\\n").split("\\n"):
+            _part = _part.strip()
+            if _part and not _part.lstrip("-").isdigit():
+                _names.append(_part)
+_collect(_r)
+result = {"brushes": sorted(set(_names)), "count": len(set(_names))}
+""",
+        F=_lit(filter_str or ""),
+    )
+    return json.dumps(_exec(code))
+
+
+@mcp.tool()
 def paint_strokes(
     points: list,
     color_hex: str = "#000000",
@@ -899,6 +931,8 @@ def paint_strokes(
     image_id: int = None,
     layer_id: int = None,
     layer_name: str = "Drawing",
+    paint_method: str = "paintbrush",
+    dynamics_name: str = None,
 ) -> str:
     """
     Paint a freehand polyline with GIMP's real brush engine.
@@ -906,9 +940,19 @@ def paint_strokes(
     `points` is a list of [x, y] pairs (at least 2). `brush_name` selects
     a GIMP brush by name (unknown names fall back to the current brush;
     the result reports `brush_used`). `hardness` is 0..1, `opacity` 0..100.
+    `paint_method`: paintbrush (default), airbrush, eraser, or smudge.
+    `dynamics_name` selects brush dynamics (e.g. "Pressure Size").
     Draws on `layer_id` if given (layer-local coordinates), else on a new
     transparent layer `layer_name`.
     """
+    _methods = {
+        "paintbrush": "paintbrush_default",
+        "airbrush": "airbrush_default",
+        "eraser": "eraser_default",
+        "smudge": "smudge_default",
+    }
+    if paint_method not in _methods:
+        raise ValueError(f"paint_method must be one of {sorted(_methods)}, got {paint_method!r}")
     if not isinstance(points, (list, tuple)) or len(points) < 2:
         raise ValueError("points must be a list of at least 2 [x, y] pairs")
     flat = []
@@ -933,17 +977,25 @@ if __BRUSH__:
         Gimp.context_set_brush(_brush)
 if __HARD__ is not None:
     Gimp.context_set_brush_hardness(__HARD__)
+if __DYN__:
+    Gimp.context_set_dynamics_name(__DYN__)
 Gimp.context_set_brush_size(__SIZE__)
-Gimp.paintbrush_default(layer, __PTS__)
+getattr(Gimp, __FN__)(layer, __PTS__)
 try:
     _used = Gimp.context_get_brush().get_name()
 except Exception:
     _used = __BRUSH__
-result = {"image_id": img.get_id(), **layer_info(layer), "brush_used": _used, "points": __NPOINTS__}
+try:
+    _dyn_used = Gimp.context_get_dynamics_name()
+except Exception:
+    _dyn_used = __DYN__
+result = {"image_id": img.get_id(), **layer_info(layer), "brush_used": _used, "dynamics_used": _dyn_used, "method": __METHOD__, "points": __NPOINTS__}
 """,
             COLOR=_lit(_color(color_hex)), OPACITY=repr(_opacity(opacity)),
             BRUSH=_lit(brush_name),
             HARD=repr(float(hardness)) if hardness is not None else "None",
+            DYN=_lit(dynamics_name), FN=_lit(_methods[paint_method]),
+            METHOD=_lit(paint_method),
             SIZE=repr(float(brush_size)), PTS=repr(flat), NPOINTS=str(len(points)),
         )
     )
@@ -1853,16 +1905,25 @@ def krita_paint_strokes(
     document: str = None,
     layer_name: str = None,
     new_layer_name: str = "Drawing",
+    engine: str = "pixel",
+    preset_name: str = None,
+    pressure: float = 1.0,
 ) -> str:
     """
-    Paint a freehand polyline in Krita with a simulated brush dab.
+    Paint a freehand polyline in Krita.
 
-    `points` is a list of [x, y] pairs (at least 2). `brush` is the dab
-    pattern: round (soft edge), flat (hard disc), chalk (grainy), or
-    splatter (speckled). `opacity` is 0..100. Paints on the named layer
-    if `layer_name` given, else on a new paint layer `new_layer_name`.
-    For real Krita paintop presets, see krita_list_brush_presets /
-    krita_set_brush_preset (those affect interactive painting).
+    `points` is a list of [x, y] pairs (at least 2). `opacity` is 0..100.
+    Paints on the named layer if `layer_name` given, else on a new paint
+    layer `new_layer_name`.
+
+    Engines:
+    - "pixel" (default): simulated dab patterns blended into the layer's
+      pixels — `brush` is round (soft), flat (hard), chalk (grainy), or
+      splatter (speckled).
+    - "native": Krita's real brush engine via Node.paintLine with the
+      active paintop preset (optionally selected by `preset_name`, see
+      krita_list_brush_presets), size from `brush_size`, and per-segment
+      `pressure` (0..1). Colour is applied via the view foreground.
     """
     if not isinstance(points, (list, tuple)) or len(points) < 2:
         raise ValueError("points must be a list of at least 2 [x, y] pairs")
@@ -1873,6 +1934,10 @@ def krita_paint_strokes(
         pts.append((float(_coord(p[0], "x")), float(_coord(p[1], "y"))))
     if brush not in ("round", "flat", "chalk", "splatter"):
         raise ValueError(f"brush must be round/flat/chalk/splatter, got {brush!r}")
+    if engine not in ("pixel", "native"):
+        raise ValueError(f"engine must be 'pixel' or 'native', got {engine!r}")
+    if not 0.0 <= float(pressure) <= 1.0:
+        raise ValueError(f"pressure must be 0..1, got {pressure}")
     if not 0 < float(brush_size) <= 1000:
         raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
     if layer_name is not None:
@@ -1885,6 +1950,36 @@ def krita_paint_strokes(
             f"doc = get_document({_lit(_doc_ref(document))})\n"
             + _krita_new_layer_code(_lit(new_layer_name))
         )
+    if engine == "native":
+        code = layer_code + _fill(
+            """
+view = Krita.instance().activeWindow().activeView()
+if view is None:
+    raise RuntimeError("No active Krita view for native painting (open a document window first)")
+if __PRESET__:
+    _res = Krita.instance().resources("preset") or {}
+    if __PRESET__ not in _res:
+        raise RuntimeError(f"Unknown brush preset {__PRESET__!r}; sample: {sorted(_res.keys())[:10]}")
+    view.setCurrentBrushPreset(_res[__PRESET__])
+view.setBrushSize(__SIZE__)
+try:
+    view.setEraserMode(False)
+except Exception:
+    pass
+for _i in range(len(__PTS__) - 1):
+    paint_native_line(doc, node, __PTS__[_i], __PTS__[_i + 1], __COLOR__, __PRESSURE__)
+doc.refreshProjection()
+try:
+    _preset_now = view.currentBrushPreset().name()
+except Exception:
+    _preset_now = __PRESET__
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc), "engine": "native", "preset": _preset_now, "points": __NPOINTS__}
+""",
+            PRESET=_lit(preset_name), SIZE=repr(float(brush_size)),
+            PTS=repr(pts), COLOR=_lit(_color(color_hex)),
+            PRESSURE=repr(float(pressure)), NPOINTS=str(len(pts)),
+        )
+        return json.dumps(_krita_exec(code))
     code = layer_code + _fill(
         """
 paint_polyline(doc, node, __PTS__, __COLOR__, __SIZE__, __BRUSH__, __OPACITY__)
@@ -2121,6 +2216,56 @@ result = {"frame": __I__}
         "frame_paths": frame_paths, "kra": kra_path,
         "import": imported.get("result"),
     })
+
+
+@mcp.tool()
+def krita_erase_strokes(
+    points: list,
+    brush_size: float = 20.0,
+    opacity: float = 100.0,
+    document: str = None,
+    layer_name: str = None,
+    new_layer_name: str = "Eraser",
+) -> str:
+    """
+    Erase along a polyline in Krita (pixel destination-out erasure).
+
+    `points` is a list of [x, y] pairs (at least 2). `opacity` 0..100
+    scales erasure strength. Paints on `layer_name` if given, else a
+    new paint layer. Note: Krita's native eraser mode/presets do not
+    apply to the programmatic paintLine API (probed live: it paints
+    the foreground colour instead of erasing), so erasure is done by
+    reducing pixel alpha in the bridge.
+    """
+    if not isinstance(points, (list, tuple)) or len(points) < 2:
+        raise ValueError("points must be a list of at least 2 [x, y] pairs")
+    pts = []
+    for p in points:
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            raise ValueError(f"each point must be an [x, y] pair, got {p!r}")
+        pts.append((float(_coord(p[0], "x")), float(_coord(p[1], "y"))))
+    if not 0 < float(brush_size) <= 1000:
+        raise ValueError(f"brush_size must be 0..1000, got {brush_size}")
+    opacity = _opacity(opacity)
+    if layer_name is not None:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            f"node = get_layer(doc, {_lit(_doc_ref(layer_name))})\n"
+        )
+    else:
+        layer_code = (
+            f"doc = get_document({_lit(_doc_ref(document))})\n"
+            + _krita_new_layer_code(_lit(new_layer_name))
+        )
+    code = layer_code + _fill(
+        """
+erase_polyline(doc, node, __PTS__, __SIZE__, __OPACITY__)
+result = {"document_id": doc.name(), "image_id": doc.name(), **node_info(node, doc), "engine": "pixel", "points": __NPOINTS__}
+""",
+        PTS=repr(pts), SIZE=repr(float(brush_size)),
+        OPACITY=repr(opacity / 100.0), NPOINTS=str(len(pts)),
+    )
+    return json.dumps(_krita_exec(code))
 
 
 @mcp.tool()

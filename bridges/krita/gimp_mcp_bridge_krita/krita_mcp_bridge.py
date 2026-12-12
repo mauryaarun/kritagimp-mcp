@@ -38,7 +38,7 @@ except ImportError:
 
 HOST = os.environ.get("KRITA_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KRITA_MCP_PORT", "9878"))
-BRIDGE_VERSION = "1.2"
+BRIDGE_VERSION = "1.3"
 PROTOCOL = 1
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct(">I")
@@ -252,7 +252,7 @@ def _brush_alpha(kind, dx, dy, radius, ax, ay, cx, cy):
     return max(0.0, 1.0 - d) ** 0.7
 
 
-def _stamp(ba, w, h, cx, cy, radius, px, brush="round", opacity=1.0):
+def _stamp(ba, w, h, cx, cy, radius, px, brush="round", opacity=1.0, erase=False):
     x0, x1 = max(0, int(cx - radius)), min(w - 1, int(cx + radius))
     y0, y1 = max(0, int(cy - radius)), min(h - 1, int(cy + radius))
     src_a_scale = opacity * (px[3] / 255.0)
@@ -263,7 +263,9 @@ def _stamp(ba, w, h, cx, cy, radius, px, brush="round", opacity=1.0):
             if sa <= 0:
                 continue
             off = base + x * 4
-            if sa >= 0.999:
+            if erase:
+                ba[off + 3] = int(ba[off + 3] * (1.0 - sa))
+            elif sa >= 0.999:
                 ba[off:off + 4] = px
             else:
                 for i in range(3):
@@ -274,11 +276,12 @@ def _stamp(ba, w, h, cx, cy, radius, px, brush="round", opacity=1.0):
 BRUSH_PATTERNS = ("round", "flat", "chalk", "splatter")
 
 
-def paint_polyline(doc, node, pts, color_hex, size=5.0, brush="round", opacity=1.0):
+def paint_polyline(doc, node, pts, color_hex, size=5.0, brush="round", opacity=1.0, erase=False):
     """Paint a polyline with a simulated brush dab.
 
     brush: "round" (soft-edged), "flat" (hard disc), "chalk" (grainy),
     or "splatter" (speckled). opacity scales dab alpha (0..1).
+    erase=True replaces dab colour with destination-out alpha erasure.
     """
     if brush not in BRUSH_PATTERNS:
         raise ValueError(f"brush must be one of {BRUSH_PATTERNS}, got {brush!r}")
@@ -291,10 +294,36 @@ def paint_polyline(doc, node, pts, color_hex, size=5.0, brush="round", opacity=1
         n = max(1, int(dist / step))
         for i in range(n + 1):
             t = i / n
-            _stamp(ba, w, h, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius, px, brush, float(opacity))
+            _stamp(ba, w, h, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius, px, brush, float(opacity), erase)
     if len(pts) == 1:
-        _stamp(ba, w, h, pts[0][0], pts[0][1], radius, px, brush, float(opacity))
+        _stamp(ba, w, h, pts[0][0], pts[0][1], radius, px, brush, float(opacity), erase)
     _store_pixels(doc, node, ba, w, h)
+
+
+def erase_polyline(doc, node, pts, size=20.0, opacity=1.0):
+    """Erase along a polyline by reducing pixel alpha (destination-out)."""
+    paint_polyline(doc, node, pts, "#000000", size=size, brush="round",
+                   opacity=opacity, erase=True)
+
+
+def paint_native_line(doc, node, p1, p2, color_hex, pressure=1.0):
+    """Paint one segment with Krita's native brush engine.
+
+    Uses the active view's current paintop preset + brush size, with the
+    foreground colour set from `color_hex` (ManagedColor). Segment only;
+    callers loop over their polyline. Refresh the projection afterwards
+    (exec_python does this automatically) before reading pixels back.
+    """
+    from krita import ManagedColor
+
+    view = Krita.instance().activeWindow().activeView()
+    if view is None:
+        raise RuntimeError("No active Krita view for native painting (open a document window first)")
+    view.setForeGroundColor(ManagedColor.fromQColor(QColor(color_hex), view.canvas()))
+    node.paintLine(
+        QPoint(int(p1[0]), int(p1[1])), QPoint(int(p2[0]), int(p2[1])),
+        float(pressure), float(pressure), "",
+    )
 
 
 def fill_rect(doc, node, x, y, w, h, color_hex):
@@ -697,11 +726,16 @@ def _execute_command(payload):
             "fill_polygon": fill_polygon,
             "fill_layer": fill_layer,
             "paint_polyline": paint_polyline,
+            "erase_polyline": erase_polyline,
+            "paint_native_line": paint_native_line,
             "flip_document": flip_document,
         }
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured):
             exec(compile(code, "<krita-mcp>", "exec"), ns)
+        # Native paint ops land asynchronously; refresh so later
+        # export/analyse/sample reads in this session see them.
+        _safe(lambda: Krita.instance().activeDocument().refreshProjection())
         resp = {"status": "ok", "result": _serializable(ns.get("result"))}
         out = captured.getvalue().strip()
         if out:
