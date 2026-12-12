@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KritaGIMP Image Studio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>KritaGIMP Image Studio</h1>
+    <p>Create images with AI generation, GIMP, and/or Krita — describe it, pick a pipeline, watch it render step by step.</p>
+  </div>
+  <div id="status-chips" class="chips">checking backends…</div>
+</header>
+
+<main>
+  <section class="panel" id="composer">
+    <label>Prompt
+      <textarea id="prompt" rows="3" placeholder="A golden dog standing on grass at sunset…">A golden dog standing on grass at sunset</textarea>
+    </label>
+
+    <fieldset>
+      <legend>Pipeline</legend>
+      <label class="mode-card"><input type="radio" name="mode" value="gimp" checked>
+        <span><b>GIMP</b><small>Procedural brush painting in GIMP (headless default)</small></span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="krita">
+        <span><b>Krita</b><small>Procedural painting in Krita (headless default)</small></span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="generate">
+        <span><b>Generate only</b><small>AI image generation via configured provider</small></span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="generate+gimp">
+        <span><b>Generate → GIMP</b><small>AI base, finished/enhanced in GIMP (fastest pretty route)</small></span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="generate+krita">
+        <span><b>Generate → Krita</b><small>AI base, finished/enhanced in Krita</small></span></label>
+    </fieldset>
+
+    <label>Base image (optional — skips generation/procedural)
+      <input type="file" id="base-file" accept=".png,.jpg,.jpeg,.webp">
+      <span class="hint">…or a server file path:</span>
+      <input type="text" id="base-path" placeholder="/path/to/generated.png">
+    </label>
+
+    <div class="row">
+      <label class="grow">Caption (GIMP finish)
+        <input type="text" id="caption" placeholder="e.g. Good Morining!!!">
+      </label>
+      <label class="check"><input type="checkbox" id="frame" checked> Add frame (finish modes)</label>
+    </div>
+
+    <button id="create-btn">Create image</button>
+    <p class="hint">Defaults: headless + raster painting. Ask for “vector/flat” or a visible GUI in your MCP client config (<code>*_MCP_MODE</code>, <code>*_RENDER_MODE</code>) to change them.</p>
+  </section>
+
+  <section class="panel" id="job-panel" hidden>
+    <h2 id="job-title">Job</h2>
+    <div class="progress-track"><div id="progress-bar"></div></div>
+    <ol id="job-steps"></ol>
+    <p id="job-error" class="error" hidden></p>
+    <figure id="job-result" hidden>
+      <img id="result-img" alt="Generated result">
+      <figcaption><a id="result-download" href="#" download>Download PNG</a></figcaption>
+    </figure>
+  </section>
+
+  <section class="panel">
+    <h2>Recent creations</h2>
+    <div id="gallery" class="gallery">No jobs yet.</div>
+  </section>
+</main>
+
+<footer>
+  Backend: FastAPI · Rendering: GIMP 3 / Krita 5 via KritaGIMP MCP bridges · Generation: OpenAI-compatible Images API
+</footer>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

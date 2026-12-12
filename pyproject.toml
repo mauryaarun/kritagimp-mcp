@@ -14,5 +14,8 @@ dependencies = ["mcp"]
 [project.scripts]
 kritagimp-mcp = "kritagimp_mcp.server:main"
 
+[project.optional-dependencies]
+app = ["fastapi", "uvicorn", "httpx", "Pillow", "python-multipart"]
+
 [tool.setuptools]
 packages = ["kritagimp_mcp"]

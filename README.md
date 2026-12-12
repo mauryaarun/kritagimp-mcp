@@ -352,6 +352,31 @@ against a fake bridge. For a live check, install the bridge, then call
 `gimp_ping` → `create_canvas` → `inspect_canvas` (autostart launches GIMP
 for you).
 
+## Web App: KritaGIMP Image Studio
+
+A ready-to-use web application on top of this MCP server — describe an
+image, pick a pipeline, and watch each step (with timings) complete:
+
+```bash
+./run_app.sh   # uv run … python -m app.main
+# open http://127.0.0.1:8765/
+```
+
+Pipelines (all 800×600, outputs in `app/outputs/`, gitignored):
+
+| Mode | What happens |
+|---|---|
+| `gimp` / `krita` | Procedural scene built from your prompt keywords (sunset/night/winter palettes, animals, houses, landscapes, objects) painted natively in GIMP/Krita |
+| `generate` | AI generation via an OpenAI-compatible Images API (`IMAGE_API_KEY`/`OPENAI_API_KEY`, `IMAGE_API_BASE_URL`, `IMAGE_MODEL` env vars) |
+| `generate+gimp` / `generate+krita` | Generate a base image, then finish it in GIMP/Krita (enhance duplicate layer, saturation/brightness, optional frame + caption) — the fastest route to a polished result |
+
+No provider key handy? Generate with your MCP client's inbuilt image
+tool, then upload the file in the app (or pass its path) and choose
+GIMP/Krita finish — no generation step runs. Backend: FastAPI +
+httpx + Pillow; frontend: dependency-free ES modules in `app/static/`
+with live job polling and a recent-creations gallery. App tests:
+`uv run --with mcp --with fastapi --with httpx --with pillow --with python-multipart python -m unittest tests.test_app`.
+
 ## Project structure
 
 ```
@@ -363,6 +388,7 @@ bridges/
   gimp/                GIMP 3 plug-in (port 9877)
   krita/               Krita 5 plug-in (port 9878)
 install.sh             installs both plug-ins (install_bridge.sh = alias)
+app/                   KritaGIMP Image Studio web app (FastAPI + JS frontend, ./run_app.sh)
 examples/              prompt/output gallery + 50-prompt GIMP-vs-Krita comparison
 tests/                 unit tests against a fake bridge
 pyproject.toml         package metadata; `pip install .` provides `kritagimp-mcp`
