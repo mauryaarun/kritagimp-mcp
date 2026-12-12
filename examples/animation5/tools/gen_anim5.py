@@ -439,7 +439,7 @@ def render_blender(scene, prims, anim, bg, timings):
     os.makedirs(frames_dir, exist_ok=True)
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [BLENDER, "-b", "--factory-startup", "-P", "/home/arun/gimp_mcp/app/blender_anim.py",
+        [BLENDER, "-b", "-P", "/home/arun/gimp_mcp/app/blender_anim.py",  # no --factory-startup: honour userpref (preferred GPU = Ada)
          "--", prims_path(slug), anim_path(slug), frames_dir],
         capture_output=True, text=True, timeout=1800)
     wall = time.perf_counter() - t0
