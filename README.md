@@ -369,6 +369,7 @@ Pipelines (all 800×600, outputs in `app/outputs/`, gitignored):
 | `gimp` / `krita` | Procedural scene built from your prompt keywords (sunset/night/winter palettes, animals, houses, landscapes, objects) painted natively in GIMP/Krita |
 | `generate` | AI generation via an OpenAI-compatible Images API (`IMAGE_API_KEY`/`OPENAI_API_KEY`, `IMAGE_API_BASE_URL`, `IMAGE_MODEL` env vars) |
 | `generate+gimp` / `generate+krita` | Generate a base image, then finish it in GIMP/Krita (enhance duplicate layer, saturation/brightness, optional frame + caption) — the fastest route to a polished result |
+| `threejs` | Native WebGL 3D scene built and rendered **in the browser** (vendored Three.js, no GIMP/Krita needed): orbit/zoom the scene, capture a PNG of your chosen angle into the gallery |
 
 No provider key handy? Generate with your MCP client's inbuilt image
 tool, then upload the file in the app (or pass its path) and choose

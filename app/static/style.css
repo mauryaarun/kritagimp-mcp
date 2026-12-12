@@ -80,3 +80,13 @@ figcaption a { color: var(--accent2); }
 .gallery figure { margin: 0; }
 .gallery img { width: 100%; border-radius: 10px; border: 1px solid #3a4670; }
 footer { color: var(--muted); text-align: center; padding: 0 20px 26px; font-size: 13px; }
+#three-container {
+  height: 600px; border-radius: 12px; overflow: hidden; background: #9fd4f5;
+  border: 1px solid #3a4670;
+}
+#three-container canvas { display: block; }
+.btn-secondary {
+  padding: 10px 16px; border: 1px solid #3a4670; border-radius: 10px;
+  background: #182036; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer;
+}
+.btn-secondary:hover { border-color: var(--accent2); }

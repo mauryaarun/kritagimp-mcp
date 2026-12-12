@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KritaGIMP Image Studio</title>
+<script type="importmap">
+{"imports":{"three":"/static/vendor/three.module.js","three/addons/":"/static/vendor/addons/"}}
+</script>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -27,6 +30,8 @@
         <span><b>GIMP</b><small>Procedural brush painting in GIMP (headless default)</small></span></label>
       <label class="mode-card"><input type="radio" name="mode" value="krita">
         <span><b>Krita</b><small>Procedural painting in Krita (headless default)</small></span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="threejs">
+        <span><b>Three.js 3D (browser)</b><small>Native WebGL scene rendered in your browser — orbit it and capture a PNG. No GIMP/Krita needed</small></span></label>
       <label class="mode-card"><input type="radio" name="mode" value="generate">
         <span><b>Generate only</b><small>AI image generation via configured provider</small></span></label>
       <label class="mode-card"><input type="radio" name="mode" value="generate+gimp">
@@ -50,6 +55,16 @@
 
     <button id="create-btn">Create image</button>
     <p class="hint">Defaults: headless + raster painting. Ask for “vector/flat” or a visible GUI in your MCP client config (<code>*_MCP_MODE</code>, <code>*_RENDER_MODE</code>) to change them.</p>
+  </section>
+
+  <section class="panel" id="three-panel" hidden>
+    <h2>Three.js 3D preview</h2>
+    <div id="three-container"></div>
+    <p class="hint">Drag to orbit · scroll to zoom · right-drag to pan. Rebuild after editing the prompt, then capture the view you like.</p>
+    <div class="row">
+      <button id="three-rebuild" class="btn-secondary" type="button">Rebuild scene from prompt</button>
+      <button id="three-capture" class="btn-secondary" type="button">Capture PNG &amp; save to gallery</button>
+    </div>
   </section>
 
   <section class="panel" id="job-panel" hidden>

@@ -10,6 +10,7 @@ Modes:
 Every step is timed and recorded on the job for the UI progress view.
 """
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -63,6 +64,29 @@ def get_job(job_id):
     with _jobs_lock:
         job = _jobs.get(job_id)
     return public_view(job) if job else None
+
+
+def create_completed_job(prompt, mode, image_path, steps=None):
+    """Register an externally rendered image (e.g. in-browser Three.js capture) as a done job."""
+    job = create_job(prompt=prompt, mode=mode, base_image=image_path)
+    dest = os.path.join(OUTPUT_DIR, f"{job['id']}.png")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    shutil.copyfile(image_path, dest)
+    clean_steps = []
+    for s in steps or []:
+        if not isinstance(s, dict) or "name" not in s:
+            continue
+        clean_steps.append({
+            "name": str(s["name"])[:80],
+            "status": str(s.get("status", "done")),
+            "seconds": round(float(s["seconds"]), 2) if isinstance(s.get("seconds"), (int, float)) else None,
+            "note": str(s["note"])[:200] if s.get("note") else None,
+        })
+    job["steps"] = clean_steps
+    job["status"] = "done"
+    job["image_url"] = f"/api/jobs/{job['id']}/image"
+    job["updated_at"] = _now()
+    return job
 
 
 def image_path_for(job_id):

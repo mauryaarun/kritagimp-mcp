@@ -66,6 +66,25 @@ def create_job(payload: dict, background: BackgroundTasks):
     return jobstore.public_view(job)
 
 
+@app.post("/api/jobs/external", status_code=201)
+def create_external_job(payload: dict):
+    """Register an image rendered elsewhere (e.g. browser Three.js capture)."""
+    image_path = payload.get("image_path") or ""
+    resolved = os.path.abspath(image_path)
+    allowed_root = os.path.abspath(jobstore.OUTPUT_DIR)
+    if not resolved.startswith(allowed_root + os.sep):
+        raise HTTPException(422, "image_path must be under app/outputs (upload via /api/uploads first)")
+    if not os.path.isfile(resolved):
+        raise HTTPException(422, f"image file not found: {image_path}")
+    job = jobstore.create_completed_job(
+        prompt=(payload.get("prompt") or "").strip(),
+        mode=payload.get("mode") or "threejs",
+        image_path=resolved,
+        steps=payload.get("steps") or [],
+    )
+    return jobstore.public_view(job)
+
+
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
     view = jobstore.get_job(job_id)

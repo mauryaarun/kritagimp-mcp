@@ -61,6 +61,31 @@ class TestApp(unittest.TestCase):
         self.assertEqual(job["status"], "error")
         self.assertIn("not configured", job["error"])
 
+    def test_external_threejs_job_registration(self):
+        import app.jobs as jobstore
+
+        uploads = os.path.join(jobstore.OUTPUT_DIR, "uploads")
+        os.makedirs(uploads, exist_ok=True)
+        path = os.path.join(uploads, "threejs_capture_test.png")
+        from PIL import Image
+
+        Image.new("RGB", (8, 8), (200, 100, 50)).save(path)
+        r = self.client.post("/api/jobs/external", json={
+            "prompt": "an elephant in the forest", "mode": "threejs",
+            "image_path": path,
+            "steps": [{"name": "build_3d_scene", "status": "done", "seconds": 0.42}],
+        })
+        self.assertEqual(r.status_code, 201)
+        job = r.json()
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["steps"][0]["seconds"], 0.42)
+        img = self.client.get(job["image_url"])
+        self.assertEqual(img.status_code, 200)
+        bad = self.client.post("/api/jobs/external", json={
+            "prompt": "x", "mode": "threejs", "image_path": "/etc/passwd", "steps": [],
+        })
+        self.assertEqual(bad.status_code, 422)
+
     def test_spec_from_prompt_keywords(self):
         dog = spec_from_prompt("a dog in a park at sunset")
         self.assertEqual(dog["kind"], "animal")
